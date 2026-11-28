@@ -497,9 +497,10 @@ namespace ChinaClock
                 p.Red = Color.FromArgb(240, 98, 88);
                 p.Blue = Color.FromArgb(110, 160, 225);
                 p.Good = Color.FromArgb(112, 190, 128);
-                p.Dim = Color.FromArgb(84, 84, 84);
-                p.DimSub = Color.FromArgb(74, 74, 74);
-                p.SubLunar = Color.FromArgb(150, 150, 150);
+                // 弱化层级曾几乎不可读/相互重合（84/74/150），整体提亮拉开与 Sub 的差距
+                p.Dim = Color.FromArgb(104, 104, 104);
+                p.DimSub = Color.FromArgb(88, 88, 88);
+                p.SubLunar = Color.FromArgb(136, 136, 136);
                 p.Hover = Color.FromArgb(54, 56, 60);
                 p.BtnBg = Color.FromArgb(48, 49, 52);
                 p.BtnHot = Color.FromArgb(62, 64, 68);
@@ -2064,10 +2065,38 @@ namespace ChinaClock
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
-            if (e.KeyCode != Keys.Escape) return;
-            if (_cardOpen) { CloseCard(); return; }              // 先收详情卡片（F1）
-            if (_pickMode != 0) { _pickMode = 0; Invalidate(); } // 再收起年月选择器，最后关面板
-            else Close();
+            if (e.KeyCode == Keys.Escape)
+            {
+                if (_cardOpen) { CloseCard(); return; }              // 先收详情卡片（F1）
+                if (_pickMode != 0) { _pickMode = 0; Invalidate(); } // 再收起年月选择器，最后关面板
+                else Close();
+                return;
+            }
+            if (_pickMode == 3) return; // 列表视图无导航
+
+            // 键盘导航（与主流日历一致）：方向键移日、PgUp/PgDn 翻页、T 回今天、Enter 开卡片
+            int dx = 0, dy = 0;
+            switch (e.KeyCode)
+            {
+                case Keys.Left: dx = -1; break;
+                case Keys.Right: dx = 1; break;
+                case Keys.Up: dy = -1; break;
+                case Keys.Down: dy = 1; break;
+                case Keys.PageUp: StepMonth(-1); return;
+                case Keys.PageDown: StepMonth(1); return;
+                case Keys.T: GoToday(); return;
+                case Keys.Enter:
+                    if (_pickMode == 0 && !_cardOpen) OpenCard(_selected);
+                    return;
+                default: return;
+            }
+            DateTime t = _selected.AddDays(dx + dy * 7);
+            if (t.Year < 1901 || t.Year > 2100) return;
+            _selected = t;
+            if (t.Year != _viewMonth.Year || t.Month != _viewMonth.Month)
+                _viewMonth = new DateTime(t.Year, t.Month, 1);
+            if (_cardOpen) _cardDay = t; // 卡片开着时跟随移动（Esc 逐级收起行为不变）
+            Invalidate();
         }
 
         protected override void OnDeactivate(EventArgs e)
@@ -2952,7 +2981,8 @@ namespace ChinaClock
                     new Rectangle(rr.X, rr.Y, Scale(64), rowH),
                     it.Countdown ? _cAccent : (today ? _cAccent : _cSub),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
-                TextRenderer.DrawText(g, it.Text, _fWeek,
+                string rowText = (it.Time != null ? it.Time + " " : "") + it.Text; // 带上日程自带时间
+                TextRenderer.DrawText(g, rowText, _fWeek,
                     new Rectangle(rr.X + Scale(72), rr.Y, rr.Width - Scale(72), rowH),
                     it.Countdown ? _cAccent : _cText,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
@@ -3009,18 +3039,19 @@ namespace ChinaClock
             bool other = d.Month != _viewMonth.Month;
             CalendarData.DayInfo di = CalendarData.Get(d);
             bool weekend = d.DayOfWeek == DayOfWeek.Saturday || d.DayOfWeek == DayOfWeek.Sunday;
+            bool badge = !other && di.Badge != null;
 
+            // 悬停高亮（月历格此前只有手型光标无视觉反馈；选中/今天之外的格子补圆角底）
+            if (!other && _hot == 100 + row * 7 + col && d != _selected)
+                FillHover(g, r);
+
+            // 选中日：圆角底（与卡片/按钮的圆角语言一致，替代直角矩形）
             if (d == _selected)
                 using (SolidBrush b = new SolidBrush(_cSelBg))
-                    g.FillRectangle(b, r);
+                    g.FillPath(b, RoundedPath(r, Scale(6)));
 
             bool workBadge = di.Badge == "班"; // 调休补班的周末按工作日着色
             Color numColor = other ? _cDim : (workBadge ? _cText : (di.StatutoryRest || weekend ? _cRed : _cText));
-            string sub = di.Festival ?? di.TermName ?? di.LunarText;
-            Color subColor = other ? _cDimSub
-                : di.Festival != null ? _cRed
-                : di.TermName != null ? _cBlue
-                : _cSubLunar;
 
             Rectangle numRect = new Rectangle(r.X, r.Y + Scale(6), r.Width, Scale(22));
             if (d == Now().Date)
@@ -3035,27 +3066,45 @@ namespace ChinaClock
                 TextRenderer.DrawText(g, d.Day.ToString(), _fDay, numRect, numColor, TextFormatFlags.HorizontalCenter);
             }
 
-            Rectangle subRect = new Rectangle(r.X, r.Y + Scale(32), r.Width, Scale(16));
-            TextRenderer.DrawText(g, sub, _fSmall, subRect, subColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+            // 副信息两行：农历常显（此前节日/节气当天农历被整体顶掉），节日/节气着色第二行；
+            // 非本月仍单行灰显。角标占右上时节日行缩短，避免文字压进角标
+            if (other)
+            {
+                Rectangle subOther = new Rectangle(r.X, r.Y + Scale(30), r.Width, Scale(16));
+                TextRenderer.DrawText(g, di.LunarText, _fSmall, subOther, _cDimSub,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+            }
+            else
+            {
+                Rectangle sub1 = new Rectangle(r.X, r.Y + Scale(29), r.Width, Scale(15));
+                TextRenderer.DrawText(g, di.LunarText, _fSmall, sub1, _cSubLunar,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                string fest = di.Festival ?? di.TermName;
+                if (fest != null)
+                {
+                    Rectangle sub2 = new Rectangle(r.X, r.Y + Scale(43), r.Width - (badge ? Scale(20) : 0), Scale(15));
+                    TextRenderer.DrawText(g, fest, _fSmall, sub2, di.Festival != null ? _cRed : _cBlue,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis);
+                }
+            }
 
-            if (!other && di.Badge != null)
+            if (badge)
             {
                 bool work = di.Badge == "班";
                 Color bg = work ? _cWorkBg : _cRestBg;
                 Color fg = work ? _cWorkFg : _cRestFg;
-                Rectangle br = new Rectangle(r.Right - Scale(20), r.Y + Scale(2), Scale(18), Scale(16));
-                using (SolidBrush b = new SolidBrush(bg)) g.FillRectangle(b, br);
+                Rectangle br = new Rectangle(r.Right - Scale(19), r.Y + Scale(2), Scale(17), Scale(15));
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, RoundedPath(br, Scale(4)));
                 TextRenderer.DrawText(g, di.Badge, _fSmall, br, fg,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
 
-            // B4：有日程的日子在格底画圆点
+            // B4：有日程的日子画圆点（左上角，避让节日小字行）
             if (!other && AgendaStore.Has(d))
             {
                 int dsz = Scale(5);
                 using (SolidBrush b = new SolidBrush(_cDot))
-                    g.FillEllipse(b, r.X + (r.Width - dsz) / 2, r.Bottom - Scale(10), dsz, dsz);
+                    g.FillEllipse(b, r.X + Scale(6), r.Y + Scale(8), dsz, dsz);
             }
         }
 
@@ -3397,6 +3446,8 @@ namespace ChinaClock
         private RadioButton _rbFollow, _rbLight, _rbDark;
         private Label _lblFetch;
         private string _accent;
+        private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
+        private string[] _swatchHtml;
 
         // F3：主时区候选（北京默认 + 跟随本机 + 常用城市）；第二时区沿用城市表
         private static readonly SettingsForm.TzItem[] MainTzOptions =
@@ -3464,6 +3515,9 @@ namespace ChinaClock
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
+            // DPI 缩放：坐标按 96dpi 设计、按系统 DPI 整体缩放（原固定像素在高缩放下长标签被裁）
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(474, 632);
             BackColor = Color.White;
             Font = new Font("Microsoft YaHei UI", 9F);
@@ -3529,6 +3583,8 @@ namespace ChinaClock
             l2.Text = "强调色"; l2.Location = new Point(16, 66); l2.AutoSize = true;
             string[] swatches = { "#4472C4", "#C94F4F", "#2E8B57", "#D97941", "#7A5FB5", "#0F8A8A" };
             Button[] sw = new Button[swatches.Length];
+            _swatchHtml = swatches;
+            _swatchBtns = new Button[swatches.Length];
             for (int i = 0; i < swatches.Length; i++)
             {
                 string c = swatches[i];
@@ -3537,9 +3593,12 @@ namespace ChinaClock
                 sw[i].Location = new Point(78 + i * 36, 58);
                 sw[i].FlatStyle = FlatStyle.Flat;
                 sw[i].BackColor = ColorTranslator.FromHtml(c);
-                sw[i].Click += delegate { _accent = c; };
+                sw[i].ForeColor = Color.White;
+                sw[i].Click += delegate { _accent = c; MarkSwatch(); };
+                _swatchBtns[i] = sw[i];
                 g2.Controls.Add(sw[i]);
             }
+            MarkSwatch(); // 当前强调色标"✓"（原色板无选中态）
             Button btnCustom = new Button();
             btnCustom.Text = "自定义…";
             btnCustom.Location = new Point(300, 57);
@@ -3549,11 +3608,10 @@ namespace ChinaClock
                 ColorDialog cd = new ColorDialog();
                 cd.FullOpen = true;
                 try { cd.Color = ColorTranslator.FromHtml(_accent); } catch { }
-                if (cd.ShowDialog(this) == DialogResult.OK) _accent = "#" + cd.Color.R.ToString("X2") + cd.Color.G.ToString("X2") + cd.Color.B.ToString("X2");
+                if (cd.ShowDialog(this) == DialogResult.OK) { _accent = "#" + cd.Color.R.ToString("X2") + cd.Color.G.ToString("X2") + cd.Color.B.ToString("X2"); MarkSwatch(); }
             };
             Label l3 = new Label();
-            l3.Text = "主题与强调色在下次打开日历面板时生效";
-            l3.Location = new Point(16, 100); l3.AutoSize = true; l3.ForeColor = Color.FromArgb(130, 130, 130);
+            l3.Text = "主题与强调色保存后立即生效"; l3.Location = new Point(16, 100); l3.AutoSize = true; l3.ForeColor = Color.FromArgb(130, 130, 130);
             g2.Controls.AddRange(new Control[] { _cbWeekNum, _rbFollow, _rbLight, _rbDark, l2, btnCustom, l3 });
             Controls.Add(g2);
 
@@ -3642,6 +3700,14 @@ namespace ChinaClock
             for (int i = 0; i < options.Length; i++)
                 if (options[i].Id == id) return i;
             return 0; // 未知 Id（手改 ini 出错等）回退第一项
+        }
+
+        // 色板选中态：与当前 _accent 一致的色块标 ✓
+        private void MarkSwatch()
+        {
+            if (_swatchBtns == null || _swatchHtml == null) return;
+            for (int i = 0; i < _swatchBtns.Length; i++)
+                _swatchBtns[i].Text = string.Equals(_swatchHtml[i], _accent, StringComparison.OrdinalIgnoreCase) ? "✓" : "";
         }
 
         private static string FetchStateText()
@@ -4428,9 +4494,18 @@ namespace ChinaClock
             if (stamp == _lastStamp) return;
             _lastStamp = stamp;
 
-            // A1：时间行格式——自定义格式串 > 秒/星期预设
+            // A1：时间行格式——自定义格式串 > 系统 12/24 小时制预设（原为固定 24 小时制，
+            // en-US 系统下与原生钟"4:18 PM"形态不一致且更宽）
             string tf = Settings.CustomTimeFormat;
-            if (tf == null || tf.Length == 0) tf = Settings.ShowSeconds ? "HH:mm:ss" : "HH:mm";
+            if (tf == null || tf.Length == 0)
+            {
+                string sys = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern;
+                tf = Settings.ShowSeconds
+                    ? (sys.Contains("ss") ? sys
+                        : sys.Contains("tt") ? sys.Replace(" tt", ":ss tt")
+                        : sys + ":ss")
+                    : sys;
+            }
             string t;
             try { t = now.ToString(tf); }
             catch { t = now.ToString("HH:mm:ss"); }
@@ -4544,6 +4619,13 @@ namespace ChinaClock
             _lastStamp = ""; // 强制 UpdateTime 重算文本
             UpdateTime();
             Invalidate();
+            // 主题/强调色在面板构造时读取：面板开着时关掉重开一次立即生效（原"下次打开才生效"）
+            if (_panel != null && !_panel.IsDisposed && _panel.Visible)
+            {
+                _panel.Close();
+                _panelClosedAt = DateTime.MinValue; // 绕过 600ms 防抖，允许立即重开
+                TogglePanel();
+            }
         }
 
         // ---- 交互 ----
