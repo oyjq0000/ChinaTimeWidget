@@ -16,6 +16,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Automation;
 using System.Windows.Forms;
@@ -295,6 +296,33 @@ namespace ChinaClock
                 CalendarData.Get(CalendarData.LunarDate(2026, 12, 23)).Festival ?? "(null)");
             Check(lines, ref fails, "节日 上巳(三月初三)", CalendarData.Get(CalendarData.LunarDate(2026, 3, 3)).Festival == "上巳",
                 CalendarData.Get(CalendarData.LunarDate(2026, 3, 3)).Festival ?? "(null)");
+            // ---- F6：二十八星宿 / 提前 N 天提醒 / 配置备份解析 ----
+            Check(lines, ref fails, "星宿 1986-05-29=斗木獬(锚点)", CalendarData.Xiu(new DateTime(1986, 5, 29)) == "斗木獬",
+                CalendarData.Xiu(new DateTime(1986, 5, 29)));
+            Check(lines, ref fails, "星宿 1986-05-29 属北方玄武(锚点)", CalendarData.XiuRegion(new DateTime(1986, 5, 29)) == "北方玄武",
+                CalendarData.XiuRegion(new DateTime(1986, 5, 29)));
+            Check(lines, ref fails, "星宿 1986-05-30=牛金牛(次日顺推)", CalendarData.Xiu(new DateTime(1986, 5, 30)) == "牛金牛",
+                CalendarData.Xiu(new DateTime(1986, 5, 30)));
+            Check(lines, ref fails, "星宿 1986-05-28=箕水豹(前日回推)", CalendarData.Xiu(new DateTime(1986, 5, 28)) == "箕水豹",
+                CalendarData.Xiu(new DateTime(1986, 5, 28)));
+            AgendaItem it5 = AgendaStore.ParseLine("提前 3 2027-06-07|高考");
+            Check(lines, ref fails, "日程解析 提前3天", it5 != null && it5.AdvanceDays == 3 && it5.Date == new DateTime(2027, 6, 7) && it5.Text == "高考",
+                it5 == null ? "(null)" : "提前" + it5.AdvanceDays);
+            AgendaItem it6 = AgendaStore.ParseLine("提前 2 倒数 2028-06-07|高考");
+            Check(lines, ref fails, "日程解析 提前+倒数组合", it6 != null && it6.AdvanceDays == 2 && it6.Countdown && it6.Text == "高考",
+                it6 == null ? "(null)" : (it6.Countdown ? "倒数" : "") + "提前" + it6.AdvanceDays);
+            AgendaItem it7 = AgendaStore.ParseLine("提前 1 每年 05-20|纪念日");
+            Check(lines, ref fails, "日程解析 提前+每年组合", it7 != null && it7.AdvanceDays == 1 && it7.Yearly,
+                it7 == null ? "(null)" : (it7.Yearly ? "每年" : "") + "提前" + it7.AdvanceDays);
+            string bundle5 = "# ChinaClock 配置备份 v1\r\n[settings]\r\nShowSeconds=true\r\nThemeMode=2\r\n\r\n[holidays]\r\n休 2026-10-01 2026-10-08\r\n\r\n[agenda]\r\n2026-11-05|提交周报\r\n";
+            Dictionary<string, string> secs5 = ConfigBundle.Parse(bundle5);
+            Check(lines, ref fails, "备份解析 三段齐全", secs5 != null && secs5.Count == 3
+                && secs5["settings"].Contains("ThemeMode=2")
+                && secs5["holidays"].Contains("休 2026-10-01 2026-10-08")
+                && secs5["agenda"].Contains("2026-11-05|提交周报"),
+                secs5 == null ? "(null)" : string.Join(",", new List<string>(secs5.Keys).ToArray()));
+            Check(lines, ref fails, "备份解析 无文件头=null", ConfigBundle.Parse("随便什么内容") == null, "");
+
             DateTime nf5D; string nf5N;
             bool nf5Ok = CalendarData.NextFestival(new DateTime(2026, 2, 20), out nf5D, out nf5N);
             Check(lines, ref fails, "下一节日 2026-02-20 → 元宵", nf5Ok && nf5N == "元宵",
@@ -389,6 +417,7 @@ namespace ChinaClock
         public static int ClickActionMiddle = 1;     // 时钟中键：0=无 1=设置 2=新建日程 3=日历面板
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
+        public static int PanelX = -1, PanelY = -1;  // 日历面板记忆位置（-1=自动锚在时钟旁；拖动头部后记录）
 
         public static readonly string FilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -425,6 +454,8 @@ namespace ChinaClock
                         case "ClickActionMiddle": ClickActionMiddle = GetInt(v, ClickActionMiddle); break;
                         case "RemindAdvanceMinutes": RemindAdvanceMinutes = GetInt(v, RemindAdvanceMinutes); break;
                         case "HotkeyEnabled": HotkeyEnabled = GetBool(v, HotkeyEnabled); break;
+                        case "PanelX": PanelX = GetInt(v, PanelX); break;
+                        case "PanelY": PanelY = GetInt(v, PanelY); break;
                     }
                 }
             }
@@ -455,6 +486,8 @@ namespace ChinaClock
                 lines.Add("ClickActionMiddle=" + ClickActionMiddle);
                 lines.Add("RemindAdvanceMinutes=" + RemindAdvanceMinutes);
                 lines.Add("HotkeyEnabled=" + HotkeyEnabled);
+                lines.Add("PanelX=" + PanelX);
+                lines.Add("PanelY=" + PanelY);
                 File.WriteAllLines(FilePath, lines.ToArray());
             }
             catch { }
@@ -462,6 +495,103 @@ namespace ChinaClock
 
         private static bool GetBool(string v, bool fallback) { bool b; return bool.TryParse(v, out b) ? b : fallback; }
         private static int GetInt(string v, int fallback) { int i; return int.TryParse(v, out i) ? i : fallback; }
+
+        // 恢复默认设置（只动 settings.ini 对应项；agenda.txt/holidays.txt 用户数据不受影响）
+        public static void ResetToDefaults()
+        {
+            ShowSeconds = true;
+            ShowWeekday = true;
+            ShowDateLine = true;
+            CustomTimeFormat = "";
+            MainTzId = "China Standard Time";
+            ShowSecondClock = false;
+            SecondTzId = "UTC";
+            SecondTzLabel = "UTC";
+            ShowWeekNumbers = false;
+            ShowLocalClock = true;
+            ThemeMode = 0;
+            Accent = "#4472C4";
+            AutoFetchHolidays = true;
+            HolidaysFetchedAt = "";
+            ClickActionLeft = 0;
+            ClickActionMiddle = 1;
+            RemindAdvanceMinutes = 0;
+            HotkeyEnabled = true;
+            PanelX = -1;
+            PanelY = -1;
+            Save();
+        }
+    }
+
+    // ============================ 配置备份 ============================
+
+    // A9：settings/holidays/agenda 三段配置打包成单个文本备份（可自行编辑、存档、
+    // 迁移机器）；导入时逐段还原对应文件并热刷新（时区/主题/日程即刻生效）。
+    // 解析为纯函数，--selftest 覆盖往返。
+    internal static class ConfigBundle
+    {
+        private const string HeaderMark = "# ChinaClock 配置备份";
+
+        public static void Export(string path)
+        {
+            CalendarData.EnsureOverrideFile();
+            AgendaStore.EnsureFile();
+            var sb = new StringBuilder();
+            sb.AppendLine(HeaderMark + " v1");
+            sb.AppendLine("[settings]");
+            sb.AppendLine(File.Exists(Settings.FilePath) ? File.ReadAllText(Settings.FilePath) : "");
+            sb.AppendLine("[holidays]");
+            sb.AppendLine(File.Exists(CalendarData.OverrideFilePath) ? File.ReadAllText(CalendarData.OverrideFilePath) : "");
+            sb.AppendLine("[agenda]");
+            sb.AppendLine(File.Exists(AgendaStore.FilePath) ? File.ReadAllText(AgendaStore.FilePath) : "");
+            File.WriteAllText(path, sb.ToString());
+        }
+
+        // 解析备份文本 → 段名到内容（段内容保留原始行、裁掉首尾空行）。
+        // 无文件头或无任何段返回 null
+        internal static Dictionary<string, string> Parse(string bundle)
+        {
+            if (bundle == null || !bundle.Contains(HeaderMark)) return null;
+            var secs = new Dictionary<string, string>();
+            string cur = null;
+            foreach (string raw in bundle.Replace("\r\n", "\n").Split('\n'))
+            {
+                string t = raw.Trim();
+                if (t.Length >= 3 && t[0] == '[' && t[t.Length - 1] == ']')
+                {
+                    cur = t.Substring(1, t.Length - 2);
+                    if (!secs.ContainsKey(cur)) secs[cur] = "";
+                    continue;
+                }
+                if (cur == null) continue;
+                if (secs[cur].Length > 0) secs[cur] += "\r\n";
+                secs[cur] += raw.TrimEnd('\r');
+            }
+            foreach (string k in new List<string>(secs.Keys))
+                secs[k] = secs[k].Trim();
+            return secs.Count > 0 ? secs : null;
+        }
+
+        // 还原备份：至少需要 settings 段。成功后热刷新（设置/节假日覆盖/日程缓存）
+        public static bool Import(string path)
+        {
+            var secs = Parse(File.ReadAllText(path));
+            if (secs == null || !secs.ContainsKey("settings")) return false;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Settings.FilePath));
+                Directory.CreateDirectory(Path.GetDirectoryName(CalendarData.OverrideFilePath));
+                Directory.CreateDirectory(Path.GetDirectoryName(AgendaStore.FilePath));
+                File.WriteAllText(Settings.FilePath, secs["settings"] + "\r\n");
+                if (secs.ContainsKey("holidays")) File.WriteAllText(CalendarData.OverrideFilePath, secs["holidays"] + "\r\n");
+                if (secs.ContainsKey("agenda")) File.WriteAllText(AgendaStore.FilePath, secs["agenda"] + "\r\n");
+                Settings.Load();
+                CalendarData.ReloadOverrides();
+                AgendaStore.Reload();
+                return true;
+            }
+            catch { return false; }
+        }
     }
 
     // ============================ 面板配色 ============================
@@ -689,6 +819,7 @@ namespace ChinaClock
         public string Text;
         public string Time;                         // 行首 HH:mm 或 null
         public bool Countdown;                      // 倒数日条目（"倒数 yyyy-MM-dd|名称"）：不入日程圆点，卡片/清单显示倒计时
+        public int AdvanceDays;                     // 提前 N 天提醒（"提前 N 日期|内容"；0=不提前；带此前缀的条目经文件编辑）
         public DateTime EndDate;                    // 跨天日程的结束日（"开始 结束|内容"）；=MinValue 表示单日
         public int Seq;                             // 排序辅助（同日多条保持文件顺序）
 
@@ -715,6 +846,7 @@ namespace ChinaClock
     {
         private static List<AgendaItem> _items;
         private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
+        private static readonly Regex AdvanceRx = new Regex("^提前\\s*(\\d{1,2})\\s*", RegexOptions.Compiled);
 
         public static readonly string FilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock", "agenda.txt");
@@ -733,6 +865,7 @@ namespace ChinaClock
                     "#   农历 08-15|妈妈生日        农历每年重复",
                     "#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）",
                     "#   2026-01-01 2026-01-05|出差 跨天日程（区间内每天显示，可带时间提醒）",
+                    "#   提前 3 2027-06-07|高考     提前 3 天弹提醒（也可加在 倒数/每年 前面）",
                     "# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒",
                 });
             }
@@ -751,6 +884,10 @@ namespace ChinaClock
             if (text.Length == 0) return null;
 
             AgendaItem it = new AgendaItem();
+            // 提前 N 天提醒前缀（A7）：提前 3 2027-06-07|高考 / 提前 3 倒数 2027-06-07|高考；
+            // 带此前缀的条目不从编辑器覆盖（防复制），改动请直接编辑 agenda.txt
+            Match adv = AdvanceRx.Match(left);
+            if (adv.Success) { it.AdvanceDays = int.Parse(adv.Groups[1].Value, CultureInfo.InvariantCulture); left = left.Substring(adv.Length).Trim(); }
             if (left.StartsWith("倒数"))
             {
                 // 倒数日：倒数 2027-06-07|高考 → 目标日提醒 + 卡片/清单显示倒计时
@@ -864,13 +1001,13 @@ namespace ChinaClock
             return list;
         }
 
-        // 编辑器预填版：跨天/倒数条目不进编辑器（Set 不覆盖它们，预填后保存会复制成单日条目）
+        // 编辑器预填版：跨天/倒数/提前提醒条目不进编辑器（Set 不覆盖它们，预填后保存会复制成单日条目）
         public static List<string> ForEditable(DateTime d)
         {
             EnsureLoaded();
             List<string> list = new List<string>();
             foreach (AgendaItem it in _items)
-                if (OccursOn(it, d) && !it.IsMultiDay && !it.Countdown) list.Add(LineText(it));
+                if (OccursOn(it, d) && !it.IsMultiDay && !it.Countdown && it.AdvanceDays == 0) list.Add(LineText(it));
             return list;
         }
 
@@ -893,6 +1030,28 @@ namespace ChinaClock
                 if (it.Countdown && it.Date >= from.Date && (best == null || it.Date < best.Date))
                     best = it;
             return best;
+        }
+
+        // 今天应触发"提前 N 天"提醒的条目（A7）。一次性/倒数按 Date，每年公历按最近一次
+        // MM-DD 推算；农历每年暂不推算提前量。N=0 不参与
+        public static List<AgendaItem> AdvanceDue(DateTime today)
+        {
+            EnsureLoaded();
+            List<AgendaItem> list = new List<AgendaItem>();
+            foreach (AgendaItem it in _items)
+            {
+                if (it.AdvanceDays <= 0) continue;
+                DateTime occur;
+                if (it.Yearly)
+                {
+                    if (it.LunarMonth > 0) continue;
+                    occur = new DateTime(today.Year, it.SolarMonth, it.SolarDay);
+                    if (occur < today) occur = occur.AddYears(1);
+                }
+                else occur = it.Date;
+                if (today == occur.AddDays(-it.AdvanceDays)) list.Add(it.Copy(occur));
+            }
+            return list;
         }
 
         // [from, from+days) 内的发生记录，按日期+文件顺序排序（近期日程列表 N2）。
@@ -924,12 +1083,13 @@ namespace ChinaClock
             return list;
         }
 
-        // 覆盖 d 当天的一次性日程（空列表=清除）；农历/每年重复/倒数日/跨天条目不受影响
+        // 覆盖 d 当天的一次性日程（空列表=清除）；农历/每年重复/倒数日/跨天/提前提醒条目不受影响
         public static void Set(DateTime d, List<string> texts)
         {
             EnsureLoaded();
             for (int i = _items.Count - 1; i >= 0; i--)
-                if (!_items[i].Yearly && !_items[i].Countdown && !(_items[i].EndDate > _items[i].Date)
+                if (!_items[i].Yearly && !_items[i].Countdown && _items[i].AdvanceDays == 0
+                    && !(_items[i].EndDate > _items[i].Date)
                     && _items[i].Date == d.Date) _items.RemoveAt(i);
             if (texts != null)
                 foreach (string t in texts)
@@ -953,6 +1113,7 @@ namespace ChinaClock
                 lines.Add("#   农历 08-15|妈妈生日        农历每年重复");
                 lines.Add("#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）");
                 lines.Add("#   2026-01-01 2026-01-05|出差 跨天日程（区间内每天显示，可带时间提醒）");
+                lines.Add("#   提前 3 2027-06-07|高考     提前 3 天弹提醒（也可加在 倒数/每年 前面）");
                 lines.Add("# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒");
                 foreach (AgendaItem it in _items) if (it.Countdown)
                         lines.Add("倒数 " + it.Date.ToString("yyyy-MM-dd") + "|" + LineText(it));
@@ -966,10 +1127,11 @@ namespace ChinaClock
                 once.Sort(delegate(AgendaItem a, AgendaItem b) { return a.Date.CompareTo(b.Date); });
                 foreach (AgendaItem it in once)
                 {
-                    // 跨天条目写成 "开始 结束|内容"，保留区间
-                    string datePart = it.EndDate > it.Date
+                    // 跨天条目写成 "开始 结束|内容"、提前条目带 "提前 N " 前缀，保留原样
+                    string datePart = (it.AdvanceDays > 0 ? "提前 " + it.AdvanceDays + " " : "")
+                        + (it.EndDate > it.Date
                         ? it.Date.ToString("yyyy-MM-dd") + " " + it.EndDate.ToString("yyyy-MM-dd")
-                        : it.Date.ToString("yyyy-MM-dd");
+                        : it.Date.ToString("yyyy-MM-dd"));
                     lines.Add(datePart + "|" + LineText(it));
                 }
                 File.WriteAllLines(FilePath, lines.ToArray());
@@ -1459,6 +1621,32 @@ namespace ChinaClock
             if (ld <= 21) return "亏凸月";
             if (ld <= 23) return "下弦月";
             return "残月";
+        }
+
+        // ---- 二十八星宿（F6）：每日一宿循环。锚点：1986-05-29（癸酉日）= 斗木獬
+        // （lunar 系列库文档示例值，与既有干支日链一致校核）。四象：0-6 东方苍龙、
+        // 7-13 北方玄武、14-20 西方白虎、21-27 南方朱雀
+        private static readonly string[] XiuNames = { "角", "亢", "氐", "房", "心", "尾", "箕", "斗", "牛", "女", "虚", "危", "室", "壁", "奎", "娄", "胃", "昴", "毕", "觜", "参", "井", "鬼", "柳", "星", "张", "翼", "轸" };
+        private static readonly string[] XiuAnimals = { "木蛟", "金龙", "土貉", "日兔", "月狐", "火虎", "水豹", "木獬", "金牛", "土蝠", "日鼠", "月燕", "火猪", "水貐", "木狼", "金狗", "土雉", "日鸡", "月乌", "火猴", "水猿", "木犴", "金羊", "土獐", "日马", "月鹿", "火蛇", "水蚓" };
+        private static readonly string[] XiuRegions = { "东方苍龙", "北方玄武", "西方白虎", "南方朱雀" };
+        private static readonly DateTime XiuAnchor = new DateTime(1986, 5, 29); // 斗（下标 7）
+
+        private static int XiuIndex(DateTime d)
+        {
+            return Mod((int)(d.Date - XiuAnchor).Days + 7, 28);
+        }
+
+        // 值宿名（如 毕月乌）
+        public static string Xiu(DateTime d)
+        {
+            int i = XiuIndex(d);
+            return XiuNames[i] + XiuAnimals[i];
+        }
+
+        // 所属四象（如 西方白虎）
+        public static string XiuRegion(DateTime d)
+        {
+            return XiuRegions[XiuIndex(d) / 7];
         }
 
         // 每日一言（古典名句，"名句|作者"，按日期确定性轮换）
@@ -1992,6 +2180,9 @@ namespace ChinaClock
         private DateTime _lastGridClick = DateTime.MinValue;
         private DateTime _lastGridClickDay = DateTime.MinValue;
 
+        [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         // 配色由 PanelPalette 按主题/强调色生成（C1/C3）
         private PanelPalette P;
         private Color _cText, _cSub, _cRed, _cBlue, _cGood, _cAccent, _cDim,
@@ -2078,6 +2269,16 @@ namespace ChinaClock
             else loc = new Point(wa.Right - fullW - Scale(10), wa.Bottom - h - Scale(8)); // 底/右停靠
             loc.X = Math.Max(wa.Left, Math.Min(loc.X, wa.Right - fullW));
             loc.Y = Math.Max(wa.Top, Math.Min(loc.Y, wa.Bottom - h));
+            if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
+            {
+                // 记忆位置（A8：拖动头部后保存）：钳回该位置所在屏幕的工作区，
+                // 屏幕拓扑变化（拔显示器等）时自动收回可见范围
+                Screen scr2 = Screen.FromPoint(new Point(Settings.PanelX, Settings.PanelY));
+                Rectangle wa2 = scr2.WorkingArea;
+                loc = new Point(
+                    Math.Max(wa2.Left, Math.Min(Settings.PanelX, wa2.Right - fullW)),
+                    Math.Max(wa2.Top, Math.Min(Settings.PanelY, wa2.Bottom - h)));
+            }
             Location = loc;
 
             DateTime now = Now();
@@ -2207,18 +2408,42 @@ namespace ChinaClock
         }
 
         // 双击的第二击走 WM_LBUTTONDBLCLK → MouseDown(Clicks=2)，MouseClick 不一定触发，
-        // 在此兜底汇入 HandleGridClick；与单击一样只做浏览跟随（幂等，无编辑路径）
+        // 在此兜底汇入 HandleGridClick；与单击一样只做浏览跟随（幂等，无编辑路径）。
+        // 另：头部信息区（大时间/日期/农历行）按下拖动移动面板，位置记忆到 settings.ini（A8）；
+        // 标题栏（下钻）与卡片按钮不在拖动区内，点击行为不受影响。
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left || e.Clicks < 2) return;
+            if (e.Button != MouseButtons.Left) return;
             Point p = e.Location;
+            if (e.Clicks < 2)
+            {
+                Rectangle dragZone = new Rectangle(_calX, 0, _calW, _pad + _headerH);
+                if (_pickMode == 0 && dragZone.Contains(p))
+                {
+                    ReleaseCapture();
+                    SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); // WM_NCLBUTTONDOWN + HTCAPTION
+                    SavePanelPos(); // 拖动循环结束后落盘
+                }
+                return;
+            }
             if (_pickMode == 0 && _gridRect.Contains(p))
             {
                 int col = Math.Max(0, Math.Min(6, (p.X - _gridRect.X) / _cellW));
                 int row = Math.Max(0, Math.Min(5, (p.Y - _gridRect.Y) / _cellH));
                 HandleGridClick(GridStart().AddDays(row * 7 + col).Date);
             }
+        }
+
+        // 面板位置记忆：钳进所在屏幕工作区后写入 settings.ini
+        private void SavePanelPos()
+        {
+            Point pt = Location;
+            Screen scr = Screen.FromPoint(new Point(pt.X + Width / 2, pt.Y + Height / 2));
+            Rectangle wa = scr.WorkingArea;
+            Settings.PanelX = Math.Max(wa.Left, Math.Min(pt.X, wa.Right - Width));
+            Settings.PanelY = Math.Max(wa.Top, Math.Min(pt.Y, wa.Bottom - Height));
+            Settings.Save();
         }
 
         // 日格点击统一入口（含系统判定为"双击"的第二击）：全部按浏览处理——选中
@@ -2834,7 +3059,7 @@ namespace ChinaClock
                 Almanac.Yi(officer), y, rx, rw);
             y += DrawAlmanacRow(g, "忌", PanelPalette.Blend(P.Back, P.Red, 0.09f), _cRed,
                 Almanac.Ji(officer), y, rx, rw);
-            TextRenderer.DrawText(g, Almanac.ChongSha(di.GanZhiDay), _fInfo,
+            TextRenderer.DrawText(g, Almanac.ChongSha(di.GanZhiDay) + " · " + CalendarData.Xiu(d), _fInfo,
                 new Rectangle(rx, y, rw, Scale(16)), _cSub,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             y += Scale(21);
@@ -3572,7 +3797,7 @@ namespace ChinaClock
             // DPI 缩放：坐标按 96dpi 设计、按系统 DPI 整体缩放（原固定像素在高缩放下长标签被裁）
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(474, 674);
+            ClientSize = new Size(474, 668);
             BackColor = Color.White;
             Font = new Font("Microsoft YaHei UI", 9F);
             // 设置窗弹出在时钟所在的屏幕（副屏任务栏 → 副屏设置窗）
@@ -3586,7 +3811,7 @@ namespace ChinaClock
             GroupBox g1 = new GroupBox();
             g1.Text = "时钟显示";
             g1.Location = new Point(12, 10);
-            g1.Size = new Size(450, 218);
+            g1.Size = new Size(450, 210);
             _cbSeconds = new CheckBox();
             _cbSeconds.Text = "显示秒"; _cbSeconds.Location = new Point(16, 26); _cbSeconds.AutoSize = true; _cbSeconds.Checked = Settings.ShowSeconds;
             _cbWeekday = new CheckBox();
@@ -3620,8 +3845,8 @@ namespace ChinaClock
             // ---- 日历外观 ----
             GroupBox g2 = new GroupBox();
             g2.Text = "日历外观";
-            g2.Location = new Point(12, 236);
-            g2.Size = new Size(450, 132);
+            g2.Location = new Point(12, 228);
+            g2.Size = new Size(450, 124);
             _cbWeekNum = new CheckBox();
             _cbWeekNum.Text = "显示周数列"; _cbWeekNum.Location = new Point(16, 26); _cbWeekNum.AutoSize = true; _cbWeekNum.Checked = Settings.ShowWeekNumbers;
             _rbFollow = new RadioButton();
@@ -3672,8 +3897,8 @@ namespace ChinaClock
             // ---- 假日与日程数据 ----
             GroupBox g3 = new GroupBox();
             g3.Text = "假日与日程数据";
-            g3.Location = new Point(12, 376);
-            g3.Size = new Size(450, 132);
+            g3.Location = new Point(12, 360);
+            g3.Size = new Size(450, 124);
             _cbAutoFetch = new CheckBox();
             _cbAutoFetch.Text = "自动更新法定假日/调休数据（holiday-cn 数据源，每日一次）";
             _cbAutoFetch.Location = new Point(16, 26); _cbAutoFetch.AutoSize = true; _cbAutoFetch.Checked = Settings.AutoFetchHolidays;
@@ -3724,8 +3949,8 @@ namespace ChinaClock
             // ---- 通用 ----
             GroupBox g4 = new GroupBox();
             g4.Text = "通用";
-            g4.Location = new Point(12, 516);
-            g4.Size = new Size(450, 112);
+            g4.Location = new Point(12, 492);
+            g4.Size = new Size(450, 130);
             _cbAutoStart = new CheckBox();
             _cbAutoStart.Text = "开机自启（登录时启动）";
             _cbAutoStart.Location = new Point(16, 22); _cbAutoStart.AutoSize = true; _cbAutoStart.Checked = ClockForm.IsAutoStart();
@@ -3754,19 +3979,71 @@ namespace ChinaClock
             _cbHotkey = new CheckBox();
             _cbHotkey.Text = "全局热键 Ctrl+Alt+C";
             _cbHotkey.Location = new Point(262, 80); _cbHotkey.AutoSize = true; _cbHotkey.Checked = Settings.HotkeyEnabled;
-            g4.Controls.AddRange(new Control[] { _cbAutoStart, lClickL, _cboClickL, lClickM, _cboClickM, lAdv, _cboAdv, _cbHotkey });
+            // A9：配置备份（settings/holidays/agenda 三段打包单文件）/ 导入 / 恢复默认
+            Button btnExport = new Button();
+            btnExport.Text = "导出配置…";
+            btnExport.Location = new Point(16, 100); btnExport.Size = new Size(88, 26);
+            btnExport.Click += delegate
+            {
+                try
+                {
+                    SaveFileDialog dlg = new SaveFileDialog();
+                    dlg.Filter = "配置备份 (*.txt)|*.txt";
+                    dlg.FileName = "ChinaClock-备份-" + DateTime.Now.ToString("yyyyMMdd") + ".txt";
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        ConfigBundle.Export(dlg.FileName);
+                        MessageBox.Show("已导出到：\n" + dlg.FileName, "中国时间");
+                    }
+                }
+                catch (Exception ex) { MessageBox.Show("导出失败：" + ex.Message, "中国时间"); }
+            };
+            Button btnImport = new Button();
+            btnImport.Text = "导入配置…";
+            btnImport.Location = new Point(110, 100); btnImport.Size = new Size(88, 26);
+            btnImport.Click += delegate
+            {
+                try
+                {
+                    OpenFileDialog dlg = new OpenFileDialog();
+                    dlg.Filter = "配置备份 (*.txt)|*.txt";
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        if (ConfigBundle.Import(dlg.FileName))
+                        {
+                            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+                            RefreshControlsFromSettings();
+                            MessageBox.Show("导入成功，设置已应用。", "中国时间");
+                        }
+                        else MessageBox.Show("文件格式不符（缺少配置备份文件头或 settings 段）。", "中国时间");
+                    }
+                }
+                catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message, "中国时间"); }
+            };
+            Button btnReset = new Button();
+            btnReset.Text = "恢复默认设置";
+            btnReset.Location = new Point(204, 100); btnReset.Size = new Size(110, 26);
+            btnReset.Click += delegate
+            {
+                if (MessageBox.Show("恢复默认设置？\n日程与节假日数据不受影响。", "中国时间",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                Settings.ResetToDefaults();
+                if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+                RefreshControlsFromSettings();
+            };
+            g4.Controls.AddRange(new Control[] { _cbAutoStart, lClickL, _cboClickL, lClickM, _cboClickM, lAdv, _cboAdv, _cbHotkey, btnExport, btnImport, btnReset });
             Controls.Add(g4);
 
             // ---- 保存/取消 ----
             Button ok = new Button();
             ok.Text = "保存";
             ok.Size = new Size(88, 30);
-            ok.Location = new Point(286, 636);
+            ok.Location = new Point(286, 630);
             ok.Click += delegate { SaveAndClose(); };
             Button cancel = new Button();
             cancel.Text = "取消";
             cancel.Size = new Size(88, 30);
-            cancel.Location = new Point(382, 636);
+            cancel.Location = new Point(382, 630);
             cancel.Click += delegate { Close(); };
             Controls.Add(ok);
             Controls.Add(cancel);
@@ -3791,6 +4068,33 @@ namespace ChinaClock
             if (_swatchBtns == null || _swatchHtml == null) return;
             for (int i = 0; i < _swatchBtns.Length; i++)
                 _swatchBtns[i].Text = string.Equals(_swatchHtml[i], _accent, StringComparison.OrdinalIgnoreCase) ? "✓" : "";
+        }
+
+        // 导入/恢复默认后：把控件值同步回 Settings 当前值（窗保持打开）
+        private void RefreshControlsFromSettings()
+        {
+            _accent = Settings.Accent;
+            _cbSeconds.Checked = Settings.ShowSeconds;
+            _cbWeekday.Checked = Settings.ShowWeekday;
+            _cbDateLine.Checked = Settings.ShowDateLine;
+            _cbLocal.Checked = Settings.ShowLocalClock;
+            _tbFormat.Text = Settings.CustomTimeFormat;
+            _cboMainTz.SelectedIndex = IndexOfId(MainTzOptions, Settings.MainTzId);
+            _cbTz2.Checked = Settings.ShowSecondClock;
+            _cboTz.SelectedIndex = IndexOfId(TzOptions, Settings.SecondTzId);
+            _tbTzLabel.Text = Settings.SecondTzLabel;
+            _cbWeekNum.Checked = Settings.ShowWeekNumbers;
+            if (Settings.ThemeMode == 2) _rbDark.Checked = true;
+            else if (Settings.ThemeMode == 1) _rbLight.Checked = true;
+            else _rbFollow.Checked = true;
+            MarkSwatch();
+            _cbAutoFetch.Checked = Settings.AutoFetchHolidays;
+            _cboClickL.SelectedIndex = Settings.ClickActionLeft >= 0 && Settings.ClickActionLeft < ClickActions.Length ? Settings.ClickActionLeft : 0;
+            _cboClickM.SelectedIndex = Settings.ClickActionMiddle >= 0 && Settings.ClickActionMiddle < ClickActions.Length ? Settings.ClickActionMiddle : 1;
+            int ai = Array.IndexOf(_advOptions, Settings.RemindAdvanceMinutes);
+            _cboAdv.SelectedIndex = ai >= 0 ? ai : 0;
+            _cbHotkey.Checked = Settings.HotkeyEnabled;
+            _lblFetch.Text = FetchStateText();
         }
 
         private static string FetchStateText()
@@ -3976,7 +4280,8 @@ namespace ChinaClock
             _icon.BalloonTipClicked += delegate
             {
                 // 提醒气泡点击 = 稍后提醒（5 分钟后重弹）；其余气泡打开日历面板
-                if (_lastBalloonTitle == "日程提醒" || _lastBalloonTitle == "今日日程" || _lastBalloonTitle == "稍后提醒" || _lastBalloonTitle.StartsWith("即将开始"))
+                if (_lastBalloonTitle == "日程提醒" || _lastBalloonTitle == "今日日程" || _lastBalloonTitle == "提前提醒"
+                    || _lastBalloonTitle == "稍后提醒" || _lastBalloonTitle.StartsWith("即将开始"))
                     SnoozeReminder();
                 else if (_panel == null || _panel.IsDisposed || !_panel.Visible) TogglePanel();
             };
@@ -4156,6 +4461,15 @@ namespace ChinaClock
                         : banner[0] + "\n" + banner[1] + "\n… 共 " + banner.Count + " 项";
                     ShowReminder("今日日程 " + banner.Count + " 项", text.Length > 200 ? text.Substring(0, 200) : text);
                 }
+
+                // 提前 N 天提醒（A7）：今天恰为目标日前 N 天时弹横幅（"（3 天后）高考"）
+                foreach (AgendaItem it in AgendaStore.AdvanceDue(today))
+                {
+                    string key = today.ToString("yyyyMMdd") + "|adv|" + it.AdvanceDays + "|" + it.Text;
+                    if (_fired.Contains(key)) continue;
+                    _fired.Add(key);
+                    ShowReminder("提前提醒", "（" + it.AdvanceDays + " 天后）" + it.Text);
+                }
             }
             catch { }
         }
@@ -4180,7 +4494,7 @@ namespace ChinaClock
 
         private void ShowReminder(string title, string text)
         {
-            if (title == "日程提醒" || title == "今日日程" || title == "稍后提醒" || title.StartsWith("即将开始"))
+            if (title == "日程提醒" || title == "今日日程" || title == "提前提醒" || title == "稍后提醒" || title.StartsWith("即将开始"))
                 _snoozeText = text; // 记住内容供稍后提醒
             _lastBalloonTitle = title;
             // 提醒历史（勿扰模式下横幅不弹，但通知中心/此日志可查）
