@@ -357,7 +357,7 @@ namespace ChinaClock
                 lines.Add("SecondTzId=" + SecondTzId);
                 lines.Add("SecondTzLabel=" + SecondTzLabel);
                 lines.Add("ShowWeekNumbers=" + ShowWeekNumbers);
-            lines.Add("ShowLocalClock=" + ShowLocalClock);
+                lines.Add("ShowLocalClock=" + ShowLocalClock);
                 lines.Add("ThemeMode=" + ThemeMode);
                 lines.Add("Accent=" + Accent);
                 lines.Add("AutoFetchHolidays=" + AutoFetchHolidays);
@@ -722,12 +722,19 @@ namespace ChinaClock
             return false;
         }
 
-        // 某天全部日程文本（含农历/公历重复条目），供圆点与悬停提示
+        // 行正文（时间前缀与解析对称）：编辑器预填 → 保存 往返不丢 HH:mm（此前
+        // 解析时剥离 Time、保存只写 Text，编辑过一次带时间日程即永久丢提醒）
+        private static string LineText(AgendaItem it)
+        {
+            return it.Time != null ? it.Time + " " + it.Text : it.Text;
+        }
+
+        // 某天全部日程文本（含农历/公历重复条目，带时间前缀），供编辑器预填与悬停提示
         public static List<string> For(DateTime d)
         {
             EnsureLoaded();
             List<string> list = new List<string>();
-            foreach (AgendaItem it in _items) if (OccursOn(it, d)) list.Add(it.Text);
+            foreach (AgendaItem it in _items) if (OccursOn(it, d)) list.Add(LineText(it));
             return list;
         }
 
@@ -764,7 +771,17 @@ namespace ChinaClock
             for (int i = _items.Count - 1; i >= 0; i--)
                 if (!_items[i].Yearly && _items[i].Date == d.Date) _items.RemoveAt(i);
             if (texts != null)
-                foreach (string t in texts) { AgendaItem it = new AgendaItem(); it.Date = d.Date; it.Text = t; _items.Add(it); }
+                foreach (string t in texts)
+                {
+                    // 与解析对称：行首 HH:mm 提取为 Time（否则保存后丢时间、提醒失效）
+                    AgendaItem it = new AgendaItem(); it.Date = d.Date;
+                    string s = t;
+                    Match tm = TimeRx.Match(s);
+                    if (tm.Success) { it.Time = tm.Groups[1].Value; s = s.Substring(tm.Length).Trim(); }
+                    if (s.Length == 0) continue;
+                    it.Text = s;
+                    _items.Add(it);
+                }
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
@@ -778,12 +795,12 @@ namespace ChinaClock
                         lines.Add((it.LunarMonth > 0 ? "农历 " : "每年 ") +
                             (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
                                                : it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"))
-                            + "|" + it.Text);
+                            + "|" + LineText(it));
                 List<AgendaItem> once = new List<AgendaItem>();
                 foreach (AgendaItem it in _items) if (!it.Yearly) once.Add(it);
                 once.Sort(delegate(AgendaItem a, AgendaItem b) { return a.Date.CompareTo(b.Date); });
                 foreach (AgendaItem it in once)
-                    lines.Add(it.Date.ToString("yyyy-MM-dd") + "|" + it.Text);
+                    lines.Add(it.Date.ToString("yyyy-MM-dd") + "|" + LineText(it));
                 File.WriteAllLines(FilePath, lines.ToArray());
             }
             catch { }
@@ -1611,6 +1628,8 @@ namespace ChinaClock
             // 关闭时卡片区不在 Region 内：不可见、鼠标点击穿透。
             Rectangle tray; DockEdge dock;
             TaskbarLayout.Current(out tray, out dock);
+            // 面板弹出在任务栏所在的屏幕（副屏任务栏 → 副屏面板，不再写死主屏）
+            Screen scr = tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
             _cardSide = dock == DockEdge.Left ? 1 : -1; // 卡片朝屏幕中央：左停靠→右侧，其余→左侧
             if (_cardSide < 0)
             {
@@ -1625,7 +1644,7 @@ namespace ChinaClock
             Region = new Region(RoundedPath(new Rectangle(_calX, 0, _calW - 1, h - 1), Scale(10)));
 
             // 月历区锚到时钟所在角（窗口额外带上卡片区宽度，月历可见位置与旧版一致）
-            var wa = Screen.PrimaryScreen.WorkingArea;
+            var wa = scr.WorkingArea;
             Point loc;
             if (dock == DockEdge.Top) loc = new Point(wa.Right - fullW - Scale(10), wa.Top + Scale(8));
             else if (dock == DockEdge.Left) loc = new Point(wa.Left + Scale(10), wa.Bottom - h - Scale(8));
@@ -2207,6 +2226,9 @@ namespace ChinaClock
             int pad = Scale(14);
             int rx = x + pad, rw = cw - pad * 2;
             int y = _cardRect.Y + pad;
+            // 溢出保护：日程/宜忌折行叠加时内容可能超过卡片高度（窗体全高），
+            // 裁剪到卡片矩形内，避免画到月历区/透明缝隙上
+            g.SetClip(_cardRect);
 
             // 右上角：‹ › ×（逐日翻看 / 关闭）
             _btnCardClose = new Rectangle(x + cw - Scale(26), _cardRect.Y + Scale(4), Scale(22), Scale(22));
@@ -2393,6 +2415,7 @@ namespace ChinaClock
                 using (SolidBrush fb = new SolidBrush(_cBlue))
                     g.FillPath(fb, RoundedPath(dfillR, Scale(2)));
             }
+            g.ResetClip();
         }
 
         // 卡片小图标字体：优先 Win11 的 Segoe Fluent Icons，回退 Win10 的 Segoe MDL2 Assets；都没有返回 null（画"+"代替）
@@ -3005,7 +3028,11 @@ namespace ChinaClock
             ClientSize = new Size(474, 632);
             BackColor = Color.White;
             Font = new Font("Microsoft YaHei UI", 9F);
-            var wa = Screen.PrimaryScreen.WorkingArea;
+            // 设置窗弹出在时钟所在的屏幕（副屏任务栏 → 副屏设置窗）
+            Screen scr = _clock != null && !_clock.IsDisposed && !_clock.Bounds.IsEmpty
+                ? Screen.FromRectangle(_clock.Bounds)
+                : Screen.PrimaryScreen;
+            var wa = scr.WorkingArea;
             Location = new Point(wa.Right - Width - 24, wa.Bottom - Height - 48);
 
             // ---- 时钟显示 ----
@@ -3225,6 +3252,7 @@ namespace ChinaClock
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, int after, int x, int y, int cx, int cy, int flags);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern uint RegisterWindowMessage(string name);
 
         private delegate void WinEventDelegate(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int dwEventThread, int dwmsEventTime);
         [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(int eventMin, int eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, int idProcess, int idThread, int dwFlags);
@@ -3285,6 +3313,7 @@ namespace ChinaClock
         private WinEventDelegate _hookProc;  // 保持引用防 GC 回收，否则钩子会失效
         private IntPtr _hookFore = IntPtr.Zero, _hookReorder = IntPtr.Zero;
         private IntPtr _trayHwnd = IntPtr.Zero;
+        private readonly uint _msgTaskbarCreated; // explorer 重启广播：托盘图标需重建
         private readonly bool _openPanel;
         private readonly bool _openSettings;
         private readonly bool _openAgendaDemo;
@@ -3309,17 +3338,10 @@ namespace ChinaClock
             BuildMenu();
             _tip = new ToolTip { InitialDelay = 400, ReshowDelay = 1000, ShowAlways = true };
             UpdateTime();
+            _msgTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
             // N1：托盘图标（提醒气泡、点击气泡打开面板、右键复用主菜单）
-            _icon = new NotifyIcon();
-            _icon.Icon = MakeAppIcon();
-            _icon.Text = "中国时间 · 日历";
-            _icon.Visible = true;
-            _icon.ContextMenuStrip = ContextMenuStrip;
-            _icon.BalloonTipClicked += delegate
-            {
-                if (_panel == null || _panel.IsDisposed || !_panel.Visible) TogglePanel();
-            };
+            WireTrayIcon();
 
             _uiTimer.Interval = 200;
             _uiTimer.Tick += delegate { UpdateTime(); };
@@ -3334,6 +3356,37 @@ namespace ChinaClock
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
+
+        // explorer 重启时系统广播 TaskbarCreated：旧托盘图标随之消失且 NotifyIcon
+        // 不会自动恢复，必须重建（此前无监听，重启 explorer 后托盘图标永久丢失）
+        protected override void WndProc(ref Message m)
+        {
+            if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated) RecreateTrayIcon();
+            base.WndProc(ref m);
+        }
+
+        private void WireTrayIcon()
+        {
+            _icon = new NotifyIcon();
+            _icon.Icon = MakeAppIcon();
+            _icon.Text = "中国时间 · 日历";
+            _icon.Visible = true;
+            _icon.ContextMenuStrip = ContextMenuStrip;
+            _icon.BalloonTipClicked += delegate
+            {
+                if (_panel == null || _panel.IsDisposed || !_panel.Visible) TogglePanel();
+            };
+        }
+
+        private void RecreateTrayIcon()
+        {
+            try
+            {
+                if (_icon != null) { _icon.Visible = false; _icon.Dispose(); }
+            }
+            catch { }
+            try { WireTrayIcon(); } catch { }
+        }
 
         protected override CreateParams CreateParams
         {
@@ -3513,11 +3566,12 @@ namespace ChinaClock
             }
         }
 
-        // B1：每个自然日自动拉一次假日数据（后台线程，失败静默）
+        // B1：每个自然日自动拉一次假日数据（后台线程，失败静默）。
+        // "今天"用主时区判定（与日历面板/提醒一致；本机时区≠主时区跨日时不误判）
         private void MaybeDailyFetch()
         {
             if (!Settings.AutoFetchHolidays) return;
-            DateTime today = DateTime.Now.Date;
+            DateTime today = MainClock.Now.Date;
             if (_lastFetchDay == today) return;
             _lastFetchDay = today;
             HolidayFeed.FetchAsync(null);
