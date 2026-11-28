@@ -219,6 +219,82 @@ namespace ChinaClock
             }
             Check(lines, ref fails, "2026 全年黄历字段有效性", structOk, structBad);
 
+            // ---- F5：黄历扩充维度（时柱/吉神/百忌）----
+            Check(lines, ref fails, "时柱 庚辰日15点=甲申", Almanac.HourPillar("庚辰", 15) == "甲申",
+                Almanac.HourPillar("庚辰", 15) ?? "(null)");
+            Check(lines, ref fails, "时柱 甲子日23点=甲子", Almanac.HourPillar("甲子", 23) == "甲子",
+                Almanac.HourPillar("甲子", 23) ?? "(null)");
+            Check(lines, ref fails, "时柱 乙丑日0点=丙子", Almanac.HourPillar("乙丑", 0) == "丙子",
+                Almanac.HourPillar("乙丑", 0) ?? "(null)");
+            Check(lines, ref fails, "时辰名 15点=申", Almanac.HourName(15) == "申",
+                Almanac.HourName(15) ?? "(null)");
+            Check(lines, ref fails, "喜神 甲子日=东北", Almanac.XiShen("甲子") == "东北",
+                Almanac.XiShen("甲子") ?? "(null)");
+            Check(lines, ref fails, "喜神 乙丑日=西北", Almanac.XiShen("乙丑") == "西北",
+                Almanac.XiShen("乙丑") ?? "(null)");
+            Check(lines, ref fails, "喜神 丁卯日=正南", Almanac.XiShen("丁卯") == "正南",
+                Almanac.XiShen("丁卯") ?? "(null)");
+            Check(lines, ref fails, "财神 甲子日=东北", Almanac.CaiShen("甲子") == "东北",
+                Almanac.CaiShen("甲子") ?? "(null)");
+            Check(lines, ref fails, "财神 丙寅日=西南", Almanac.CaiShen("丙寅") == "西南",
+                Almanac.CaiShen("丙寅") ?? "(null)");
+            Check(lines, ref fails, "财神 壬申日=正南", Almanac.CaiShen("壬申") == "正南",
+                Almanac.CaiShen("壬申") ?? "(null)");
+            Check(lines, ref fails, "百忌 甲子日", Almanac.PengZu("甲子") == "甲不开仓 · 子不问卜",
+                Almanac.PengZu("甲子") ?? "(null)");
+
+            // ---- F5：月相 / 数九 / 三伏 / 物候 / 下一节气 ----
+            Check(lines, ref fails, "月相 2026-09-25(中秋)=满月", CalendarData.MoonPhase(new DateTime(2026, 9, 25)) == "满月（望）",
+                CalendarData.MoonPhase(new DateTime(2026, 9, 25)));
+            Check(lines, ref fails, "月相 2026-11-02(廿四)=残月", CalendarData.MoonPhase(new DateTime(2026, 11, 2)) == "残月",
+                CalendarData.MoonPhase(new DateTime(2026, 11, 2)));
+            Check(lines, ref fails, "月相 2026-11-09(初一)=新月", CalendarData.MoonPhase(new DateTime(2026, 11, 9)) == "新月（朔）",
+                CalendarData.MoonPhase(new DateTime(2026, 11, 9)));
+            Check(lines, ref fails, "数九 2026冬至=一九第1天", CalendarData.ShuJiu(new DateTime(2026, 12, 22)) == "一九 第1天",
+                CalendarData.ShuJiu(new DateTime(2026, 12, 22)) ?? "(null)");
+            Check(lines, ref fails, "数九 2027-01-13=三九第5天", CalendarData.ShuJiu(new DateTime(2027, 1, 13)) == "三九 第5天",
+                CalendarData.ShuJiu(new DateTime(2027, 1, 13)) ?? "(null)");
+            Check(lines, ref fails, "数九 夏季=null", CalendarData.ShuJiu(new DateTime(2026, 6, 1)) == null, "");
+            // 三伏锚点：2025 初伏 07-20（国务院口径实测一致）、2026 初/中/末伏由同一算法推得
+            Check(lines, ref fails, "三伏 2025-07-20=初伏第1天", CalendarData.SanFu(new DateTime(2025, 7, 20)) == "初伏 第1天",
+                CalendarData.SanFu(new DateTime(2025, 7, 20)) ?? "(null)");
+            Check(lines, ref fails, "三伏 2026-07-16=初伏第2天", CalendarData.SanFu(new DateTime(2026, 7, 16)) == "初伏 第2天",
+                CalendarData.SanFu(new DateTime(2026, 7, 16)) ?? "(null)");
+            Check(lines, ref fails, "三伏 2026-06-01=null", CalendarData.SanFu(new DateTime(2026, 6, 1)) == null, "");
+            Check(lines, ref fails, "物候 立冬2026 初候=水始冰", CalendarData.Hou(new DateTime(2026, 11, 7)) == "水始冰",
+                CalendarData.Hou(new DateTime(2026, 11, 7)) ?? "(null)");
+            Check(lines, ref fails, "物候 立冬2026 二候=地始冻", CalendarData.Hou(new DateTime(2026, 11, 12)) == "地始冻",
+                CalendarData.Hou(new DateTime(2026, 11, 12)) ?? "(null)");
+            Check(lines, ref fails, "物候 冬至2026 初候=蚯蚓结", CalendarData.Hou(new DateTime(2026, 12, 22)) == "蚯蚓结",
+                CalendarData.Hou(new DateTime(2026, 12, 22)) ?? "(null)");
+            DateTime ntD; string ntN;
+            bool ntOk = CalendarData.NextTerm(new DateTime(2026, 11, 2), out ntD, out ntN);
+            Check(lines, ref fails, "下一节气 2026-11-02 → 立冬", ntOk && ntN == "立冬" && ntD == new DateTime(2026, 11, 7),
+                ntN + " " + ntD.ToString("yyyy-MM-dd"));
+
+            // ---- F5：倒数日 / 每日一言 / 新增节日 ----
+            AgendaItem cd1 = AgendaStore.ParseLine("倒数 2027-06-07|高考");
+            Check(lines, ref fails, "倒数解析 倒数 2027-06-07|高考",
+                cd1 != null && cd1.Countdown && cd1.Date == new DateTime(2027, 6, 7) && cd1.Text == "高考",
+                cd1 == null ? "(null)" : cd1.Text);
+            Check(lines, ref fails, "倒数解析 非法日期=null", AgendaStore.ParseLine("倒数 2027-13-99|高考") == null, "");
+            string q5 = CalendarData.DailyQuote(new DateTime(2026, 11, 2));
+            Check(lines, ref fails, "每日一言 非空且含出处", q5 != null && q5.Contains("「") && q5.Contains("——"), q5 ?? "(null)");
+            Check(lines, ref fails, "节日 母亲节 2026-05-10", CalendarData.Get(new DateTime(2026, 5, 10)).Festival == "母亲节",
+                CalendarData.Get(new DateTime(2026, 5, 10)).Festival ?? "(null)");
+            Check(lines, ref fails, "节日 父亲节 2026-06-21", CalendarData.Get(new DateTime(2026, 6, 21)).Festival == "父亲节",
+                CalendarData.Get(new DateTime(2026, 6, 21)).Festival ?? "(null)");
+            Check(lines, ref fails, "节日 寒食=清明前一天", CalendarData.Get(CalendarData.TermDate(2026, "清明").AddDays(-1)).Festival == "寒食",
+                CalendarData.Get(CalendarData.TermDate(2026, "清明").AddDays(-1)).Festival ?? "(null)");
+            Check(lines, ref fails, "节日 小年(腊月廿三)", CalendarData.Get(CalendarData.LunarDate(2026, 12, 23)).Festival == "小年",
+                CalendarData.Get(CalendarData.LunarDate(2026, 12, 23)).Festival ?? "(null)");
+            Check(lines, ref fails, "节日 上巳(三月初三)", CalendarData.Get(CalendarData.LunarDate(2026, 3, 3)).Festival == "上巳",
+                CalendarData.Get(CalendarData.LunarDate(2026, 3, 3)).Festival ?? "(null)");
+            DateTime nf5D; string nf5N;
+            bool nf5Ok = CalendarData.NextFestival(new DateTime(2026, 2, 20), out nf5D, out nf5N);
+            Check(lines, ref fails, "下一节日 2026-02-20 → 元宵", nf5Ok && nf5N == "元宵",
+                nf5N + " " + nf5D.ToString("yyyy-MM-dd"));
+
             // ---- F1：任务栏停靠几何（合成矩形）----
             Rectangle scr = Rectangle.FromLTRB(0, 0, 1920, 1080);
             Check(lines, ref fails, "停靠检测 底部", TaskbarLayout.Detect(Rectangle.FromLTRB(0, 1040, 1920, 1080), scr) == DockEdge.Bottom, "");
@@ -594,6 +670,7 @@ namespace ChinaClock
         public int SolarMonth = -1, SolarDay = -1;  // 公历每年重复
         public string Text;
         public string Time;                         // 行首 HH:mm 或 null
+        public bool Countdown;                      // 倒数日条目（"倒数 yyyy-MM-dd|名称"）：不入日程圆点，卡片/清单显示倒计时
         public int Seq;                             // 排序辅助（同日多条保持文件顺序）
 
         public bool Yearly { get { return LunarMonth > 0 || SolarMonth > 0; } }
@@ -605,6 +682,7 @@ namespace ChinaClock
             c.LunarMonth = LunarMonth; c.LunarDay = LunarDay;
             c.SolarMonth = SolarMonth; c.SolarDay = SolarDay;
             c.Text = Text; c.Time = Time;
+            c.Countdown = Countdown;
             return c;
         }
     }
@@ -629,6 +707,7 @@ namespace ChinaClock
                     "#   2026-11-05|提交周报        一次性日程",
                     "#   每年 05-20|结婚纪念日      公历每年重复",
                     "#   农历 08-15|妈妈生日        农历每年重复",
+                    "#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）",
                     "# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒",
                 });
             }
@@ -647,7 +726,16 @@ namespace ChinaClock
             if (text.Length == 0) return null;
 
             AgendaItem it = new AgendaItem();
-            if (left.StartsWith("农历"))
+            if (left.StartsWith("倒数"))
+            {
+                // 倒数日：倒数 2027-06-07|高考 → 目标日提醒 + 卡片/清单显示倒计时
+                string ds = left.Substring(2).Trim();
+                DateTime cd;
+                if (!DateTime.TryParseExact(ds, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out cd)) return null;
+                it.Countdown = true;
+                it.Date = cd.Date;
+            }
+            else if (left.StartsWith("农历"))
             {
                 string md = left.Substring(2).Trim();
                 int dash = md.IndexOf('-');
@@ -702,9 +790,10 @@ namespace ChinaClock
 
         public static void Reload() { _items = null; }
 
-        // 某条日程是否发生在 d（农历条目不匹配闰月）
+        // 某条日程是否发生在 d（农历条目不匹配闰月；倒数日不是日程，走 On/Upcoming 单独路径）
         private static bool OccursOn(AgendaItem it, DateTime d)
         {
+            if (it.Countdown) return false;
             if (it.Yearly)
             {
                 if (it.SolarMonth > 0) return d.Month == it.SolarMonth && d.Day == it.SolarDay;
@@ -738,16 +827,29 @@ namespace ChinaClock
             return list;
         }
 
-        // 某天全部条目（含重复），供提醒
+        // 某天全部条目（含重复；倒数日在目标当天也产生一条提醒），供提醒
         public static List<AgendaItem> On(DateTime d)
         {
             EnsureLoaded();
             List<AgendaItem> list = new List<AgendaItem>();
-            foreach (AgendaItem it in _items) if (OccursOn(it, d)) list.Add(it.Copy(d));
+            foreach (AgendaItem it in _items)
+                if (it.Countdown ? it.Date == d.Date : OccursOn(it, d)) list.Add(it.Copy(d));
             return list;
         }
 
-        // [from, from+days) 内的发生记录，按日期+文件顺序排序（近期日程列表 N2）
+        // 最近一个未到的倒数日（供详情卡片胶囊）：无则返回 null
+        public static AgendaItem NextCountdown(DateTime from)
+        {
+            EnsureLoaded();
+            AgendaItem best = null;
+            foreach (AgendaItem it in _items)
+                if (it.Countdown && it.Date >= from.Date && (best == null || it.Date < best.Date))
+                    best = it;
+            return best;
+        }
+
+        // [from, from+days) 内的发生记录，按日期+文件顺序排序（近期日程列表 N2）。
+        // 倒数日也进清单，文本后缀倒计时天数（from 之后）
         public static List<AgendaItem> Upcoming(DateTime from, int days)
         {
             EnsureLoaded();
@@ -755,7 +857,18 @@ namespace ChinaClock
             int seq = 0;
             for (DateTime d = from.Date; d < from.Date.AddDays(days); d = d.AddDays(1))
                 foreach (AgendaItem it in _items)
-                    if (OccursOn(it, d)) { AgendaItem c = it.Copy(d); c.Seq = seq++; list.Add(c); }
+                {
+                    bool hit = it.Countdown ? it.Date == d.Date : OccursOn(it, d);
+                    if (!hit) continue;
+                    AgendaItem c = it.Copy(d);
+                    if (it.Countdown)
+                    {
+                        int n = (int)(d - from.Date).TotalDays;
+                        c.Text += n == 0 ? "（今天）" : "（还有 " + n + " 天）";
+                    }
+                    c.Seq = seq++;
+                    list.Add(c);
+                }
             list.Sort(delegate(AgendaItem a, AgendaItem b)
             {
                 int c = a.Date.CompareTo(b.Date);
@@ -764,12 +877,12 @@ namespace ChinaClock
             return list;
         }
 
-        // 覆盖 d 当天的一次性日程（空列表=清除）；农历/每年重复条目不受影响
+        // 覆盖 d 当天的一次性日程（空列表=清除）；农历/每年重复/倒数日条目不受影响
         public static void Set(DateTime d, List<string> texts)
         {
             EnsureLoaded();
             for (int i = _items.Count - 1; i >= 0; i--)
-                if (!_items[i].Yearly && _items[i].Date == d.Date) _items.RemoveAt(i);
+                if (!_items[i].Yearly && !_items[i].Countdown && _items[i].Date == d.Date) _items.RemoveAt(i);
             if (texts != null)
                 foreach (string t in texts)
                 {
@@ -790,14 +903,17 @@ namespace ChinaClock
                 lines.Add("#   2026-11-05|提交周报        一次性日程");
                 lines.Add("#   每年 05-20|结婚纪念日      公历每年重复");
                 lines.Add("#   农历 08-15|妈妈生日        农历每年重复");
+                lines.Add("#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）");
                 lines.Add("# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒");
+                foreach (AgendaItem it in _items) if (it.Countdown)
+                        lines.Add("倒数 " + it.Date.ToString("yyyy-MM-dd") + "|" + LineText(it));
                 foreach (AgendaItem it in _items) if (it.Yearly)
                         lines.Add((it.LunarMonth > 0 ? "农历 " : "每年 ") +
                             (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
                                                : it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"))
                             + "|" + LineText(it));
                 List<AgendaItem> once = new List<AgendaItem>();
-                foreach (AgendaItem it in _items) if (!it.Yearly) once.Add(it);
+                foreach (AgendaItem it in _items) if (!it.Yearly && !it.Countdown) once.Add(it);
                 once.Sort(delegate(AgendaItem a, AgendaItem b) { return a.Date.CompareTo(b.Date); });
                 foreach (AgendaItem it in once)
                     lines.Add(it.Date.ToString("yyyy-MM-dd") + "|" + LineText(it));
@@ -986,6 +1102,7 @@ namespace ChinaClock
                 case 214: return "情人节";
                 case 308: return "妇女节";
                 case 312: return "植树节";
+                case 401: return "愚人节";
                 case 501: return "劳动节";
                 case 504: return "青年节";
                 case 601: return "儿童节";
@@ -993,9 +1110,13 @@ namespace ChinaClock
                 case 801: return "建军节";
                 case 910: return "教师节";
                 case 1001: return "国庆节";
+                case 1031: return "万圣节";
                 case 1224: return "平安夜";
                 case 1225: return "圣诞节";
             }
+            if (d.Month == 5 && d.DayOfWeek == DayOfWeek.Sunday && (d.Day - 1) / 7 == 1) return "母亲节";
+            if (d.Month == 6 && d.DayOfWeek == DayOfWeek.Sunday && (d.Day - 1) / 7 == 2) return "父亲节";
+            try { if (d.Date == TermDate(d.Year, "清明").AddDays(-1)) return "寒食"; } catch { }
             if (d.Month == 11 && d.DayOfWeek == DayOfWeek.Thursday && (d.Day - 1) / 7 == 3) return "感恩节";
             return null;
         }
@@ -1006,14 +1127,17 @@ namespace ChinaClock
             ToLunar(d, out y, out m, out leap, out day);
             if (leap) return null;
             if (m == 1 && day == 1) return "春节";
+            if (m == 1 && day == 7) return "人日";
             if (m == 1 && day == 15) return "元宵";
             if (m == 2 && day == 2) return "龙抬头";
+            if (m == 3 && day == 3) return "上巳";
             if (m == 5 && day == 5) return "端午";
             if (m == 7 && day == 7) return "七夕";
             if (m == 7 && day == 15) return "中元";
             if (m == 8 && day == 15) return "中秋";
             if (m == 9 && day == 9) return "重阳";
             if (m == 12 && day == 8) return "腊八";
+            if (m == 12 && day == 23) return "小年";
             if (d.Date == CnyDate(y + 1).AddDays(-1)) return "除夕";
             return null;
         }
@@ -1131,9 +1255,15 @@ namespace ChinaClock
                 AddCand(ref best, ref bestName, TermDate(y, "清明"), "清明", today);
                 AddCand(ref best, ref bestName, new DateTime(y, 5, 1), "劳动节", today);
                 AddCand(ref best, ref bestName, new DateTime(y, 10, 1), "国庆节", today);
-                try { AddCand(ref best, ref bestName, LunarDate(y, 1, 1), "春节", today); } catch { }
-                try { AddCand(ref best, ref bestName, LunarDate(y, 5, 5), "端午", today); } catch { }
-                try { AddCand(ref best, ref bestName, LunarDate(y, 8, 15), "中秋", today); } catch { }
+                try
+                {
+                    AddCand(ref best, ref bestName, LunarDate(y, 1, 1), "春节", today);
+                    AddCand(ref best, ref bestName, LunarDate(y, 1, 15), "元宵", today);
+                    AddCand(ref best, ref bestName, LunarDate(y, 5, 5), "端午", today);
+                    AddCand(ref best, ref bestName, LunarDate(y, 8, 15), "中秋", today);
+                    AddCand(ref best, ref bestName, LunarDate(y, 9, 9), "重阳", today);
+                }
+                catch { }
             }
             if (best == DateTime.MaxValue) { date = today; name = null; return false; }
             date = best; name = bestName; return true;
@@ -1143,6 +1273,198 @@ namespace ChinaClock
         {
             if (d.Date < today || d >= best) return;
             best = d; bestName = n;
+        }
+
+        // ---- 应季/天文维度（F5 本土化扩展，通行口径）----
+
+        // 最近一个节气（含 today 当天）。供悬停提示"距 立冬 还有 N 天"
+        public static bool NextTerm(DateTime today, out DateTime date, out string name)
+        {
+            DateTime best = DateTime.MaxValue; string bestName = null;
+            for (int y = today.Year; y <= today.Year + 1; y++)
+                foreach (string tn in TermNames)
+                {
+                    DateTime t = TermDate(y, tn);
+                    if (t >= today && t < best) { best = t; bestName = tn; }
+                }
+            if (best == DateTime.MaxValue) { date = today; name = null; return false; }
+            date = best; name = bestName; return true;
+        }
+
+        // 数九：冬至起九九八十一天；上一年的九九可能延续到 1 月/2 月上旬，查跨两年
+        private static readonly string[] JiuNames = { "一九", "二九", "三九", "四九", "五九", "六九", "七九", "八九", "九九" };
+        public static string ShuJiu(DateTime d)
+        {
+            for (int y = d.Year - 1; y <= d.Year; y++)
+            {
+                DateTime ws;
+                try { ws = TermDate(y, "冬至"); } catch { continue; }
+                int off = (int)(d.Date - ws).TotalDays;
+                if (off >= 0 && off < 81) return JiuNames[off / 9] + " 第" + (off % 9 + 1) + "天";
+            }
+            return null;
+        }
+
+        // 三伏：初伏=夏至起第3个庚日、中伏=初伏满10天起（至末伏前，可能20天）、
+        // 末伏=立秋起第1个庚日、每伏10天。锚点校验：2025 初伏=07-20（国务院口径一致）
+        private static bool IsGengDay(DateTime d)
+        {
+            int gz = Mod((int)(d.Date - new DateTime(1949, 10, 1)).Days, 60); // 1949-10-01 = 甲子日
+            return gz % 10 == 6; // 庚
+        }
+
+        private static DateTime NthGengAfter(DateTime start, int n)
+        {
+            DateTime d = start.Date;
+            for (int i = 0; i < 70; i++, d = d.AddDays(1))
+                if (IsGengDay(d) && --n == 0) return d;
+            return start.Date;
+        }
+
+        public static string SanFu(DateTime d)
+        {
+            DateTime xz;
+            try { xz = TermDate(d.Year, "夏至"); } catch { return null; }
+            DateTime chu = NthGengAfter(xz, 3);
+            DateTime mo;
+            try { mo = NthGengAfter(TermDate(d.Year, "立秋"), 1); } catch { return null; }
+            DateTime zhong = chu.AddDays(10);
+            if (d.Date >= chu && d < zhong) return "初伏 第" + ((int)(d - chu).Days + 1) + "天";
+            if (d.Date >= zhong && d < mo) return "中伏 第" + ((int)(d - zhong).Days + 1) + "天";
+            if (d.Date >= mo && d < mo.AddDays(10)) return "末伏 第" + ((int)(d - mo).Days + 1) + "天";
+            return null;
+        }
+
+        // 七十二候：每节气三候、自节气日起每候约 5 天（通行物候口径，顺序与 TermNames 一致）
+        private static readonly string[][] HouTable = {
+            new[]{ "雁北乡", "鹊始巢", "雉始雊" },       // 小寒
+            new[]{ "鸡始乳", "征鸟厉疾", "水泽腹坚" },   // 大寒
+            new[]{ "东风解冻", "蛰虫始振", "鱼陟负冰" }, // 立春
+            new[]{ "獭祭鱼", "候雁北", "草木萌动" },     // 雨水
+            new[]{ "桃始华", "仓庚鸣", "鹰化为鸠" },     // 惊蛰
+            new[]{ "玄鸟至", "雷乃发声", "始电" },       // 春分
+            new[]{ "桐始华", "田鼠化为鴽", "虹始见" },   // 清明
+            new[]{ "萍始生", "鸣鸠拂其羽", "戴胜降于桑" }, // 谷雨
+            new[]{ "蝼蝈鸣", "蚯蚓出", "王瓜生" },       // 立夏
+            new[]{ "苦菜秀", "靡草死", "麦秋至" },       // 小满
+            new[]{ "螳螂生", "鵙始鸣", "反舌无声" },     // 芒种
+            new[]{ "鹿角解", "蜩始鸣", "半夏生" },       // 夏至
+            new[]{ "温风至", "蟋蟀居壁", "鹰始鸷" },     // 小暑
+            new[]{ "腐草为萤", "土润溽暑", "大雨时行" }, // 大暑
+            new[]{ "凉风至", "白露降", "寒蝉鸣" },       // 立秋
+            new[]{ "鹰乃祭鸟", "天地始肃", "禾乃登" },   // 处暑
+            new[]{ "鸿雁来", "玄鸟归", "群鸟养羞" },     // 白露
+            new[]{ "雷始收声", "蛰虫坯户", "水始涸" },   // 秋分
+            new[]{ "鸿雁来宾", "雀入大水为蛤", "菊有黄华" }, // 寒露
+            new[]{ "豺乃祭兽", "草木黄落", "蛰虫咸俯" }, // 霜降
+            new[]{ "水始冰", "地始冻", "雉入大水为蜃" }, // 立冬
+            new[]{ "虹藏不见", "天气上腾", "闭塞成冬" }, // 小雪
+            new[]{ "鹖鴠不鸣", "虎始交", "荔挺出" },     // 大雪
+            new[]{ "蚯蚓结", "麋角解", "水泉动" },       // 冬至
+        };
+
+        public static string Hou(DateTime d)
+        {
+            for (int y = d.Year - 1; y <= d.Year; y++)
+            {
+                DateTime[] arr;
+                try
+                {
+                    arr = new DateTime[24];
+                    for (int i = 0; i < 24; i++) arr[i] = TermDate(y, TermNames[i]);
+                }
+                catch { continue; }
+                for (int i = 0; i < 24; i++)
+                {
+                    DateTime start = arr[i];
+                    DateTime end;
+                    try { end = i < 23 ? arr[i + 1] : TermDate(y + 1, TermNames[0]); }
+                    catch { continue; }
+                    if (d >= start && d < end)
+                    {
+                        int seg = Math.Min(2, (int)((d.Date - start).Days / 5));
+                        return HouTable[i][seg];
+                    }
+                }
+            }
+            return null;
+        }
+
+        // 月相：按农历日的近似口径（朔/上弦/望/下弦 + 盈亏），天文精确时刻有数小时级偏差
+        public static string MoonPhase(DateTime d)
+        {
+            int ly, lm, ld; bool leap;
+            LunarOf(d, out ly, out lm, out leap, out ld);
+            if (ld == 1) return "新月（朔）";
+            if (ld == 30) return "晦月";
+            if (ld <= 6) return "娥眉月";
+            if (ld <= 8) return "上弦月";
+            if (ld <= 14) return "盈凸月";
+            if (ld <= 16) return "满月（望）";
+            if (ld <= 21) return "亏凸月";
+            if (ld <= 23) return "下弦月";
+            return "残月";
+        }
+
+        // 每日一言（古典名句，"名句|作者"，按日期确定性轮换）
+        private static readonly string[] Quotes = {
+            "岁月不居，时节如流|孔融",
+            "逝者如斯夫，不舍昼夜|孔子",
+            "一寸光阴一寸金，寸金难买寸光阴|王贞白",
+            "盛年不重来，一日难再晨|陶渊明",
+            "莫等闲，白了少年头，空悲切|岳飞",
+            "少壮不努力，老大徒伤悲|《长歌行》",
+            "黑发不知勤学早，白首方悔读书迟|颜真卿",
+            "明日复明日，明日何其多|钱福",
+            "人间有味是清欢|苏轼",
+            "采菊东篱下，悠然见南山|陶渊明",
+            "海内存知己，天涯若比邻|王勃",
+            "会当凌绝顶，一览众山小|杜甫",
+            "大鹏一日同风起，扶摇直上九万里|李白",
+            "长风破浪会有时，直挂云帆济沧海|李白",
+            "沉舟侧畔千帆过，病树前头万木春|刘禹锡",
+            "山重水复疑无路，柳暗花明又一村|陆游",
+            "纸上得来终觉浅，绝知此事要躬行|陆游",
+            "问渠那得清如许，为有源头活水来|朱熹",
+            "不畏浮云遮望眼，自缘身在最高层|王安石",
+            "欲穷千里目，更上一层楼|王之涣",
+            "随风潜入夜，润物细无声|杜甫",
+            "谁言寸草心，报得三春晖|孟郊",
+            "独在异乡为异客，每逢佳节倍思亲|王维",
+            "但愿人长久，千里共婵娟|苏轼",
+            "海上生明月，天涯共此时|张九龄",
+            "露从今夜白，月是故乡明|杜甫",
+            "春风又绿江南岸，明月何时照我还|王安石",
+            "等闲识得东风面，万紫千红总是春|朱熹",
+            "最是一年春好处，绝胜烟柳满皇都|韩愈",
+            "接天莲叶无穷碧，映日荷花别样红|杨万里",
+            "小荷才露尖尖角，早有蜻蜓立上头|杨万里",
+            "停车坐爱枫林晚，霜叶红于二月花|杜牧",
+            "忽如一夜春风来，千树万树梨花开|岑参",
+            "晚来天欲雪，能饮一杯无|白居易",
+            "柴门闻犬吠，风雪夜归人|刘长卿",
+            "千磨万击还坚劲，任尔东西南北风|郑燮",
+            "粉骨碎身浑不怕，要留清白在人间|于谦",
+            "天生我材必有用，千金散尽还复来|李白",
+            "老骥伏枥，志在千里|曹操",
+            "路漫漫其修远兮，吾将上下而求索|屈原",
+            "天行健，君子以自强不息|《周易》",
+            "静以修身，俭以养德|诸葛亮",
+            "博观而约取，厚积而薄发|苏轼",
+            "业精于勤，荒于嬉|韩愈",
+            "读书破万卷，下笔如有神|杜甫",
+            "知之者不如好之者，好之者不如乐之者|孔子",
+            "千里之行，始于足下|老子",
+            "不积跬步，无以至千里|荀子",
+        };
+
+        public static string DailyQuote(DateTime d)
+        {
+            if (Quotes.Length == 0) return null;
+            string q = Quotes[Mod((d.DayOfYear - 1) + Mod(d.Year, Quotes.Length), Quotes.Length)];
+            int bar = q.LastIndexOf('|');
+            if (bar <= 0) return q;
+            return "「" + q.Substring(0, bar) + "」—— " + q.Substring(bar + 1);
         }
 
         // 角标原因（N4）：在线数据携带的节日名 > 当天节日 > 内置法定名 > 周末/补班
@@ -1330,6 +1652,56 @@ namespace ChinaClock
             int off = Mod(db - ZhiShenStart[mb], 12);
             yellow = ZhiShenYellow[off];
             return ZhiShenNames[off];
+        }
+
+        // ---- 黄历扩充维度（通行口诀，供日常参考，非权威择日）----
+
+        // 喜神方位歌：甲己东北、乙庚西北(乾)、丙辛西南(坤)、丁壬正南(离)、戊癸东南(巽)，按日干
+        private static readonly string[] XiShenDir = { "东北", "西北", "西南", "正南", "东南" };
+        public static string XiShen(string ganzhiDay)
+        {
+            int s = Stem(ganzhiDay);
+            return s < 0 ? null : XiShenDir[s % 5]; // 甲己/乙庚/丙辛/丁壬/戊癸 同组（模 5 配对）
+        }
+
+        // 财神方位歌：甲乙东北、丙丁西南、戊己正北、庚辛正东、壬癸正南，按日干
+        private static readonly string[] CaiShenDir = { "东北", "西南", "正北", "正东", "正南" };
+        public static string CaiShen(string ganzhiDay)
+        {
+            int s = Stem(ganzhiDay);
+            return s < 0 ? null : CaiShenDir[s / 2];
+        }
+
+        // 彭祖百忌：十天干/十二地支各一句
+        private static readonly string[] PengZuStems = { "甲不开仓", "乙不栽植", "丙不修灶", "丁不剃头", "戊不受田", "己不破券", "庚不经络", "辛不合酱", "壬不汲水", "癸不词讼" };
+        private static readonly string[] PengZuBranches = { "子不问卜", "丑不冠带", "寅不祭祀", "卯不穿井", "辰不哭泣", "巳不远行", "午不苫盖", "未不服药", "申不安床", "酉不会客", "戌不吃犬", "亥不嫁娶" };
+        public static string PengZu(string ganzhiDay)
+        {
+            int s = Stem(ganzhiDay), b = Branch(ganzhiDay);
+            if (s < 0 || b < 0) return null;
+            return PengZuStems[s] + " · " + PengZuBranches[b];
+        }
+
+        // 时柱（五鼠遁）：甲己日起甲子时、乙庚日起丙子时…；23:00-00:59 为子时
+        private static readonly int[] HourStemStart = { 0, 2, 4, 6, 8, 0, 2, 4, 6, 8 }; // 甲己→甲、乙庚→丙、丙辛→戊、丁壬→庚、戊癸→壬
+        public static string HourPillar(string ganzhiDay, int hour)
+        {
+            int s = Stem(ganzhiDay);
+            if (s < 0 || hour < 0 || hour > 23) return null;
+            int branch = (hour + 1) / 2 % 12; // 子=23:00~00:59
+            return CalendarData.Stems[(HourStemStart[s] + branch) % 10] + CalendarData.Branches[branch];
+        }
+
+        // 时辰名（0-23 点 → 十二时辰）
+        public static string HourName(int hour)
+        {
+            if (hour < 0 || hour > 23) return null;
+            return CalendarData.Branches[(hour + 1) / 2 % 12];
+        }
+
+        private static int Stem(string ganzhi)
+        {
+            return ganzhi != null && ganzhi.Length >= 1 ? Array.IndexOf(CalendarData.Stems, ganzhi[0].ToString()) : -1;
         }
 
         private static int Branch(string ganzhi)
@@ -1616,7 +1988,7 @@ namespace ChinaClock
             _wkCol = Settings.ShowWeekNumbers ? Scale(30) : 0;
             int w = _pad * 2 + _wkCol + _cellW * 7;
             _calW = w; // 月历区宽度
-            if (_cardW == 0) _cardW = Scale(212); // 详情卡片宽度（窗内常驻预留）
+            if (_cardW == 0) _cardW = Scale(236); // 详情卡片宽度（窗内常驻预留；F5 加维度后 212 放不下月相/百忌行）
             int gap = Scale(8);
             int fullW = _calW + gap + _cardW; // 窗口常驻全宽 = 月历 + 透明缝隙 + 卡片
             int h = _pad + _headerH + _titleH + _weekH + _cellH * 6 + _footerH + Scale(8);
@@ -2150,6 +2522,11 @@ namespace ChinaClock
             TextRenderer.DrawText(g, dateLine, _fDate, new Point(x, y + _offDate), _cText);
             string infoLine = "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · "
                 + di.GanZhiMonth + "月 · " + di.GanZhiDay + "日";
+            if (_selected == Now().Date)
+            {
+                string hp = Almanac.HourPillar(di.GanZhiDay, Now().Hour); // 查看今天时附当前时柱
+                if (hp != null) infoLine += " · " + hp + "时";
+            }
             if (di.Badge != null) infoLine += "　" + di.Badge;
             TextRenderer.DrawText(g, infoLine, _fInfo, new Point(x, y + _offInfo), _cSub);
 
@@ -2252,8 +2629,8 @@ namespace ChinaClock
                 _cSub, TextFormatFlags.Left | TextFormatFlags.Top);
             y += Scale(46);
 
-            // 农历 + 生肖年
-            TextRenderer.DrawText(g, "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年", _fInfo,
+            // 农历 + 生肖年 + 月相
+            TextRenderer.DrawText(g, "农历 " + di.LunarFullText + " · " + di.GanZhiYear + di.Animal + "年 · " + CalendarData.MoonPhase(d), _fInfo,
                 new Rectangle(rx, y, rw, Scale(16)), _cSub,
                 TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             y += Scale(21);
@@ -2264,6 +2641,19 @@ namespace ChinaClock
                 bool isFest = di.Festival != null;
                 TextRenderer.DrawText(g, isFest ? di.Festival : di.TermName, _fInfo,
                     new Rectangle(rx, y, rw, Scale(16)), isFest ? _cRed : _cBlue,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+
+            // 应季：数九/三伏（冬夏）或七十二候物候（全年）
+            string season = CalendarData.SanFu(d) ?? CalendarData.ShuJiu(d);
+            string hou = CalendarData.Hou(d);
+            string seasonal = season != null ? (hou != null ? season + " · " + hou : season)
+                : hou != null ? "物候 · " + hou : null;
+            if (seasonal != null)
+            {
+                TextRenderer.DrawText(g, seasonal, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), _cBlue,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                 y += Scale(21);
             }
@@ -2283,13 +2673,19 @@ namespace ChinaClock
             string hol = HolidayLine(d);
             if (hol != null)
             {
-                Size hz = TextRenderer.MeasureText(g, hol, _fInfo);
-                Rectangle pill = new Rectangle(rx, y + Scale(1), Math.Min(rw, hz.Width + Scale(16)), Scale(19));
-                using (SolidBrush b = new SolidBrush(_cSelBg))
-                    g.FillPath(b, RoundedPath(pill, pill.Height / 2 - 1));
-                TextRenderer.DrawText(g, hol, _fInfo, pill, _cAccent,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                y += Scale(26);
+                y += DrawPill(g, hol, y, rx, rw, _cAccent);
+            }
+
+            // 倒数日胶囊（最近一个未到的倒数日；仅查看今天时显示，避免污染逐日翻看）
+            if (cardToday)
+            {
+                AgendaItem cd = AgendaStore.NextCountdown(Now().Date);
+                if (cd != null)
+                {
+                    int n = (int)(cd.Date - Now().Date).TotalDays;
+                    y += DrawPill(g, n == 0 ? "今天 " + cd.Text : "距 " + cd.Text + " 还有 " + n + " 天",
+                        y, rx, rw, _cAccent);
+                }
             }
 
             DrawSep(g, rx, y, rw);
@@ -2365,10 +2761,39 @@ namespace ChinaClock
                 _fInfo, new Rectangle(rx, y, rw, Scale(16)), _cSub,
                 TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             y += Scale(21);
+            // 吉神方位 + 彭祖百忌（F5）
+            string xi = Almanac.XiShen(di.GanZhiDay), cai = Almanac.CaiShen(di.GanZhiDay), pz = Almanac.PengZu(di.GanZhiDay);
+            if (xi != null && cai != null)
+            {
+                TextRenderer.DrawText(g, "喜神 " + xi + " · 财神 " + cai, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), _cSub,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+            if (pz != null)
+            {
+                TextRenderer.DrawText(g, "百忌 " + pz, _fInfo,
+                    new Rectangle(rx, y, rw, Scale(16)), _cSubLunar,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                y += Scale(21);
+            }
+
+            // 每日一言（古典名句，按日期轮换；长句折两行）
+            string quote = CalendarData.DailyQuote(d);
+            if (quote != null)
+            {
+                bool qWrap = TextRenderer.MeasureText(g, quote, _fInfo).Width > rw;
+                TextRenderer.DrawText(g, quote, _fInfo,
+                    new Rectangle(rx, y, rw, qWrap ? Scale(34) : Scale(16)), _cSubLunar,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+                y += qWrap ? Scale(38) : Scale(21);
+            }
             DrawSep(g, rx, y, rw);
             y += Scale(11);
 
             // 底部进度区：内嵌浅色圆角底，把年度/今日两条进度聚合成独立信息区
+            // （溢出保护：内容极端拥挤时宁可整块不画，也不画出卡片下沿）
+            if (y > ClientSize.Height - Scale(96)) return;
             Rectangle foot = new Rectangle(rx - Scale(7), y - Scale(6), rw + Scale(14), cardToday ? Scale(78) : Scale(40));
             using (SolidBrush b = new SolidBrush(PanelPalette.Blend(P.Back, P.Text, 0.05f)))
                 g.FillPath(b, RoundedPath(foot, Scale(8)));
@@ -2378,10 +2803,10 @@ namespace ChinaClock
             int daysInYear = DateTime.IsLeapYear(d.Year) ? 366 : 365;
             int pct = (int)Math.Round(d.DayOfYear * 100.0 / daysInYear);
             TextRenderer.DrawText(g, "第" + CalendarData.IsoWeek(d) + "周 · 第" + d.DayOfYear + "天", _fSmall,
-                new Rectangle(rx, y, rw - Scale(74), Scale(15)), _cSubLunar,
+                new Rectangle(rx, y, rw - Scale(84), Scale(15)), _cSubLunar,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             TextRenderer.DrawText(g, "年进度 " + pct + "%", _fSmall,
-                new Rectangle(rx + rw - Scale(74), y, Scale(74), Scale(15)), _cAccent,
+                new Rectangle(rx + rw - Scale(84), y, Scale(84), Scale(15)), _cAccent,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             y += Scale(19);
             Rectangle track = new Rectangle(rx, y, rw, Scale(4));
@@ -2401,10 +2826,10 @@ namespace ChinaClock
                 TimeSpan left = TimeSpan.FromDays(1) - gone;
                 if (left < TimeSpan.Zero) left = TimeSpan.Zero;
                 TextRenderer.DrawText(g, "今日已过 " + gone.ToString(@"hh\:mm"), _fSmall,
-                    new Rectangle(rx, y, rw - Scale(74), Scale(15)), _cSubLunar,
+                    new Rectangle(rx, y, rw - Scale(84), Scale(15)), _cSubLunar,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                 TextRenderer.DrawText(g, "剩余 " + left.ToString(@"hh\:mm"), _fSmall,
-                    new Rectangle(rx + rw - Scale(74), y, Scale(74), Scale(15)), _cBlue,
+                    new Rectangle(rx + rw - Scale(84), y, Scale(84), Scale(15)), _cBlue,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 y += Scale(19);
                 Rectangle dtrack = new Rectangle(rx, y, rw, Scale(4));
@@ -2474,6 +2899,20 @@ namespace ChinaClock
                 g.DrawLine(p, x, y + Scale(3), x + w, y + Scale(3));
         }
 
+        // 胶囊徽章（强调色浅底）：假期区间/倒数日共用，返回占用高度（26 或 0=画不下）
+        private int DrawPill(Graphics g, string text, int y, int rx, int rw, Color fg)
+        {
+            if (text == null) return 0;
+            Size hz = TextRenderer.MeasureText(g, text, _fInfo);
+            if (hz.Width > rw) return 0; // 超宽不画（防挤压/溢出）
+            Rectangle pill = new Rectangle(rx, y + Scale(1), hz.Width + Scale(16), Scale(19));
+            using (SolidBrush b = new SolidBrush(_cSelBg))
+                g.FillPath(b, RoundedPath(pill, pill.Height / 2 - 1));
+            TextRenderer.DrawText(g, text, _fInfo, pill, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            return Scale(26);
+        }
+
         // 年月选择视图：选月=当年 12 个月；选年=十年区 12 年（层级名在顶部标题栏）
         private void DrawPicker(Graphics g)
         {
@@ -2511,11 +2950,11 @@ namespace ChinaClock
                     : it.Date.ToString("M/d ") + WeekNames[((int)it.Date.DayOfWeek + 6) % 7];
                 TextRenderer.DrawText(g, chip, _fSmall,
                     new Rectangle(rr.X, rr.Y, Scale(64), rowH),
-                    today ? _cAccent : _cSub,
+                    it.Countdown ? _cAccent : (today ? _cAccent : _cSub),
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                 TextRenderer.DrawText(g, it.Text, _fWeek,
                     new Rectangle(rr.X + Scale(72), rr.Y, rr.Width - Scale(72), rowH),
-                    _cText,
+                    it.Countdown ? _cAccent : _cText,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             }
             g.ResetClip();
@@ -4046,6 +4485,16 @@ namespace ChinaClock
             {
                 int cd = (int)(hd - now.Date).TotalDays;
                 lines.Add(cd == 0 ? "今天 " + hn : "距 " + hn + " 还有 " + cd + " 天");
+            }
+            DateTime td; string tn;
+            if (CalendarData.NextTerm(now.Date, out td, out tn) && td > now.Date) // 今日节气已在上面，避免重复
+                lines.Add("距 " + tn + " 还有 " + (int)(td - now.Date).TotalDays + " 天");
+            string season = CalendarData.SanFu(now.Date) ?? CalendarData.ShuJiu(now.Date);
+            if (season != null) lines.Add(season);
+            else
+            {
+                string hou = CalendarData.Hou(now.Date);
+                if (hou != null) lines.Add("物候 · " + hou);
             }
             if (LocalClock.Enabled) lines.Add(LocalClock.PanelText); // F2：本机时间
             return string.Join("\n", lines.ToArray());
