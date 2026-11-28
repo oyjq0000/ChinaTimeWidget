@@ -41,7 +41,8 @@ Write-Host ("deployed: " + $done.FullName + "  size=" + $done.Length + "  mtime=
 #    session (observed 2026-11-19: clock+calendar vanished hours after deploy,
 #    no crash events). WMI-created processes survive the caller.
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + $deployExe + '"' }
-if ($r.ReturnCode -ne 0) { throw ('WMI create failed: ' + $r.ReturnCode) }
+# Win32_Process.Create 返回的字段是 ReturnValue（0=成功）+ ProcessId；ReturnCode 字段不存在（恒 $null，会误判失败）
+if ($r.ReturnValue -ne 0) { throw ('WMI create failed: ReturnValue=' + $r.ReturnValue) }
 Write-Host ("started via WMI: PID " + $r.ProcessId)
 Start-Sleep -Seconds 2
 $np = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue

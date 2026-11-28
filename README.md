@@ -56,6 +56,31 @@
   每日拉取当年+次年数据（jsDelivr/raw 多镜像），公布次年安排后**无需更新程序**角标自动跟上
 - 内置 13 天法定假日兜底；`holidays.txt` 手动配置优先级最高
 
+### 飞书多端同步（日程 ↔ 手机 / 其他电脑）
+- 日程（`agenda.txt`）与**飞书多维表格**双向同步：手机装飞书 App 后随时随地改日程，
+  任务栏时钟的日历/提醒自动跟上；电脑端改动也自动推回云端
+- **隐私优先**：数据只写入**你自己飞书租户**的云文档，不经过任何第三方服务器；
+  应用凭据由你在开发者后台创建**自己的应用**获得（个人版/免费版租户即可），
+  App Secret 经 **DPAPI 按当前 Windows 用户加密**落盘，明文不保存、换机需重填
+- 三步接入（设置 →「飞书同步…」向导，全程约 3 分钟，**无需发布版本**）：
+  1. 在[飞书开发者后台](https://open.feishu.cn/app)「创建企业自建应用」（个人版/免费版租户即可，
+     名称随意）；左侧**「添加应用能力」→ 添加「机器人」**
+  2. 左侧「权限管理」→「批量导入/导出权限」→ 粘贴向导里一键复制的 JSON 并确认新增权限：
+     ```json
+     { "scopes": { "tenant": [ "bitable:app", "drive:drive" ] } }
+     ```
+     （也可在「开通权限」里逐个搜索 `bitable:app` 多维表格 / `drive:drive` 云空间）；
+     权限显示「待管理员审核」时，到 [管理后台](https://admin.feishu.cn) → 应用审核 通过
+     （个人租户你自己就是管理员）；顶部"应用发布后方可生效"提示可先忽略
+  3. 回到向导粘贴 App ID / App Secret →「连接并自动建表」：自动创建同步表格、
+     设置"组织内获得链接的人可编辑"分享（个人租户=仅自己，外部分享显式关闭）、首次全量上传；
+     若连接时报"配置未生效"，再到后台「版本管理与发布」创建版本发布给自己（自己秒审）
+- 同步语义：原始日程行即唯一身份，六种格式（含农历每年/倒数/提前 N）**无损往返**；
+  轮询间隔 1/2/5/10 分钟可调，日程编辑器保存后立即推送；断网/未配置时完全本地运行（离线改动联网后自动补推）
+- 冲突策略：按行集合三方合并——两端各自的新增/删除都生效；**两端同时改同一条**时两个
+  版本都保留（宁多勿丢），删掉不要的那条即可；首连/换表时只并集不删除，防误删
+- 同步表格自动带「解析（自动生成）」可读列；**请编辑「日程」列**（格式与 `agenda.txt` 一致）
+
 ## 安装与使用
 
 要求：Windows 10/11，.NET Framework 4.8（系统自带），无需管理员权限。
@@ -63,6 +88,10 @@
 1. 从 [Releases](https://github.com/oyjq0000/ChinaTimeWidget/releases) 下载 `TaskbarChinaClock.exe`，或按下方命令自行编译
 2. 双击运行（单实例），时钟即刻覆盖系统时钟；左键单击打开日历面板
 3. 右键时钟 →「设置…」调整全部选项；「开机自启」可一键注册（HKCU Run）
+
+### 设置窗口
+
+左侧分类导航（**外观 / 时钟 / 提醒与交互 / 假日与日程 / 数据与备份**）+ 右侧行式布局（标题 + 灰字说明 + 右侧控件），视觉跟随深浅色主题与强调色；改动**即时保存生效**（自定义时间格式、时区标签等文本框在失焦或回车后生效），无需点保存按钮。窗口头部可拖动，Esc 关闭。
 
 | 操作 | 功能 |
 |---|---|
@@ -76,8 +105,8 @@
 | 卡片"+ 添加日程 / ✏ 编辑日程"按钮 | 编辑当日日程备忘 |
 | 点击日程提醒气泡 | 稍后提醒（5 分钟后重弹） |
 | 面板底部"近期日程" | 未来 14 天日程清单 |
-| 右键 → 设置… | 打开设置窗口 |
-| 右键 → 打开系统时间设置 | 直跳 Windows 日期时间设置 |
+| 右键 → 设置… | 打开设置窗口（菜单精简为 设置/日历面板/系统时间设置/开机自启/退出；重新校准位置在设置窗「时钟」页） |
+| 节假日配置 / 日程管理 | 节假日在设置窗弹窗的月历上直接点选 标休/标班（再点一次取消）；日程为结构化弹窗编辑；纯文本编辑保留为弹窗内可选入口 |
 | 右键 → 退出（恢复系统时钟） | 移除覆盖，原生时钟即刻回来 |
 
 ## 配置文件（均在 `%APPDATA%\ChinaClock\`）
@@ -88,7 +117,8 @@
 | `holidays.txt` | 手动休/班配置，**优先级最高**：`休 2026-10-01 2026-10-08`、`班 2026-09-27` |
 | `agenda.txt` | 日程：`日期\|内容` / `开始 结束\|内容`（跨天） / `每年 MM-DD\|内容` / `农历 MM-DD\|内容` / `倒数 yyyy-MM-dd\|名称`，可加 `提前 N ` 前缀；内容开头可带 `HH:mm` |
 | `holidays-cache.txt` | holiday-cn 在线数据缓存（自动维护） |
-| `reminder-log.txt` | 日程提醒历史 |
+| `feishu-sync-state.txt` | 飞书同步快照（自动维护，勿手改；删除后下次同步只增不删） |
+| `reminder-log.txt` | 日程提醒历史（含飞书同步通知） |
 
 ## 构建与自测
 
@@ -103,7 +133,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
   TaskbarChinaClock.cs
 ```
 
-内置 117 项历法/黄历/星宿/物候/数九三伏/倒数日/配置备份解析/停靠几何/时钟名匹配自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+内置 138 项历法/黄历/星宿/物候/数九三伏/倒数日/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照）自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
 另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
 另有无鼠标视觉验证入口：`--show-panel` / `--settings` / `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片），
 以及调试入口 `--pretend-dock:left|top|right`（强制按指定停靠边定位，无需真的挪任务栏）。
@@ -119,7 +149,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
 - [holiday-cn](https://github.com/NateScarlet/holiday-cn) — 法定假日/调休数据集（MIT）
 - 农历：.NET 内置 `ChineseLunisolarCalendar`（1901–2100，天文级准确）；节气：寿星通用公式
 - 黄历（宜忌/冲煞/纳音/值神/喜神财神方位/彭祖百忌/时柱/月相/数九/三伏/七十二候）：由干支与节气纯算法推算的通行简明口径，供日常参考，非权威择日
-- 交互设计参考：[优效日历](https://www.youxiaocalendar.com/)（日期详情卡片）、[Ant Design Calendar](https://ant-design.antgroup.com/components/calendar-cn)（信息分层/标签）、Windows 自带日历 / WinUI CalendarView、[v-calendar](https://github.com/nathanreyes/v-calendar)、[ElevenClock](https://github.com/marticliment/ElevenClock)（点击行为/热键/系统设置入口）、[TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor)（显示项可配置）、[lunar 系列算法库](https://github.com/6tail/lunar-javascript)（黄历维度口径）、桌面日程/便签类开源项目（倒数日/跨天日程/提醒文案）
+- 交互设计参考：[优效日历](https://www.youxiaocalendar.com/)（日期详情卡片）、[Ant Design Calendar](https://ant-design.antgroup.com/components/calendar-cn)（信息分层/标签）、Windows 自带日历 / WinUI CalendarView、[v-calendar](https://github.com/nathanreyes/v-calendar)、[ElevenClock](https://github.com/marticliment/ElevenClock)（点击行为/热键/系统设置入口，设置窗左侧分类导航同其与 Win11 设置的模式）、[TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor)（显示项可配置）、[lunar 系列算法库](https://github.com/6tail/lunar-javascript)（黄历维度口径）、桌面日程/便签类开源项目（倒数日/跨天日程/提醒文案）
 
 ## 已知限制
 
@@ -130,6 +160,10 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
 - 与优效日历等"任务栏时钟增强"类软件共存会互相干扰
 - 独占全屏（部分游戏）可能暂时盖住时钟；任务栏自动隐藏收起时时钟悬浮在原位置
 - 农历数据支持 1901–2100 年；节气按寿星通用公式，个别年份可能偏差一天
+- 飞书同步基于行文本三方合并：两端同时修改同一条日程会同时保留两个版本，需手动去重；
+  `agenda.txt` 的注释行与无法解析的行不参与同步（远端无效行会在下次同步时被清理）
+- 飞书同步凭据经 DPAPI 绑定当前 Windows 用户：换电脑/换用户需重新填写 App Secret；
+  云端表格本身保留，重新连接时自动复用
 - 勿扰模式开启时提醒横幅不弹（仍会进通知中心，并记录到 `reminder-log.txt`）
 
 ## License

@@ -5,3 +5,6 @@ fetch-result.txt
 TaskbarChinaClock.exe
 .vs/
 *.user
+
+preview/
+.zcode/

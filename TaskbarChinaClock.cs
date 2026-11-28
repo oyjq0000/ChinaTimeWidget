@@ -54,6 +54,17 @@ namespace ChinaClock
                 File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fetch-result.txt"), report);
                 return;
             }
+            if (Array.IndexOf(a, "--feishu-nettest") >= 0)
+            {
+                // 网络冒烟：真实飞书端点 + 假凭据 → 应返回业务错误码 JSON
+                // （验证 TLS/POST/JSON 解析通路；只写内存字段，不落盘设置）
+                Settings.FeishuAppId = "cli_a000000000000000";
+                Settings.FeishuSecretEnc = DpCred.Protect("dummy-secret");
+                string tk = FeishuApi.GetToken(true);
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "feishu-nettest.txt"),
+                    "token=" + (tk ?? "(null)") + "\r\nerr=" + FeishuApi.LastError);
+                return;
+            }
             bool openPanel = Array.IndexOf(a, "--show-panel") >= 0;
             bool openSettings = Array.IndexOf(a, "--settings") >= 0;
             bool agendaDemo = Array.IndexOf(a, "--agenda-demo") >= 0;
@@ -379,6 +390,114 @@ namespace ChinaClock
             Check(lines, ref fails, "下一节日 2026-11-03 → 元旦", nfOk && nn == "元旦" && nf == new DateTime(2027, 1, 1),
                 nn + " " + nf.ToString("yyyy-MM-dd"));
 
+            // ---- B10：飞书同步（JSON 解析/编码、DPAPI、行集合合并、快照、摘要）----
+            Dictionary<string, object> jd = Json.Obj(Json.Parse(
+                "{\"code\":0,\"msg\":\"ok\",\"expire\":7200,\"data\":{\"items\":[" +
+                "{\"record_id\":\"rec1\",\"fields\":{\"日程\":[{\"text\":\"每年 05-20|纪念\"},{\"text\":\"日\"}]}},{\"record_id\":\"rec2\"}]}}"));
+            Dictionary<string, object> jdata = jd != null ? Json.Obj(Json.Val(jd, "data")) : null;
+            List<object> jitems = jdata != null ? Json.Arr(Json.Val(jdata, "items")) : null;
+            Check(lines, ref fails, "JSON 嵌套解析+数字+字符串", jd != null && jdata != null && jitems != null && jitems.Count == 2
+                && (int)Json.Num(jd, "code", -1) == 0 && Json.Str(jd, "msg") == "ok"
+                && (int)Json.Num(jd, "expire", 0) == 7200,
+                jd == null ? "(null)" : (jitems == null ? "(no items)" : jitems.Count.ToString()));
+            string jline1 = null;
+            if (jitems != null)
+            {
+                var rec = Json.Obj(jitems[0]);
+                var fields = rec != null ? Json.Obj(Json.Val(rec, "fields")) : null;
+                jline1 = fields != null ? FeishuApi.FieldText(Json.Val(fields, "日程")) : null;
+            }
+            Check(lines, ref fails, "JSON segment 数组取文本(日程列)", jline1 == "每年 05-20|纪念日",
+                jline1 == null ? "(null)" : jline1);
+            Check(lines, ref fails, "JSON 纯字符串字段取值", FeishuApi.FieldText("abc") == "abc", "");
+            // 建表接口真实包裹结构回归：业务字段在 data.app 下（实测 2026-11-27）
+            var ctop = Json.Obj(Json.Parse("{\"code\":0,\"msg\":\"success\",\"data\":{\"app\":{\"app_token\":\"A1\",\"default_table_id\":\"T1\",\"url\":\"https://x.feishu.cn/base/A1\"}}}"));
+            var capp = ctop != null ? Json.Obj(Json.Val(Json.Obj(Json.Val(ctop, "data")), "app")) : null;
+            Check(lines, ref fails, "建表响应 data.app 包裹解析(真实结构回归)",
+                capp != null && Json.Str(capp, "app_token") == "A1" && Json.Str(capp, "default_table_id") == "T1"
+                && Json.Str(capp, "url") == "https://x.feishu.cn/base/A1",
+                capp == null ? "(null)" : Json.Str(capp, "app_token"));
+            object esc = Json.Parse("\"a\\\"b\\\\c\\u4e2d\\n\\t\"");
+            Check(lines, ref fails, "JSON 转义解析", esc is string && (string)esc == "a\"b\\c中\n\t",
+                esc is string ? ((string)esc).Replace("\n", "\\n").Replace("\t", "\\t") : "(null)");
+            Check(lines, ref fails, "JSON 编码转义往返", (string)Json.Parse(Json.Encode("引\"号\\斜杠\n换行中")) == "引\"号\\斜杠\n换行中", "");
+            Check(lines, ref fails, "JSON 非法输入=null",
+                Json.Parse("{bad") == null && Json.Parse("[] x") == null && Json.Parse(null) == null
+                && Json.Parse("{\"a\":tru}") == null, "");
+            Check(lines, ref fails, "JSON 空对象/空数组/null/布尔",
+                Json.Obj(Json.Parse("{}")) != null && Json.Obj(Json.Parse("{}")).Count == 0
+                && Json.Arr(Json.Parse("[]")) != null && Json.Arr(Json.Parse("[]")).Count == 0
+                && Json.Parse("null") == null && (bool)Json.Parse("true") == true, "");
+            string dpEnc = DpCred.Protect("secret-测试✓123");
+            Check(lines, ref fails, "DPAPI 加密→解密往返", dpEnc.Length > 0 && DpCred.Unprotect(dpEnc) == "secret-测试✓123",
+                dpEnc.Length.ToString());
+            Check(lines, ref fails, "DPAPI 空值/坏密文安全", DpCred.Protect("") == "" && DpCred.Unprotect("not-base64!!") == "", "");
+            List<string> fl = AgendaStore.FilterLines(new string[]
+            {
+                "# 注释", "", "  ", "2026-11-05|提交周报", "每年 5-20|纪念", "每年 05-20|纪念",
+                "2026-11-05|提交周报", "垃圾行", "  2026-01-01 2026-01-05|出差  "
+            });
+            Check(lines, ref fails, "FilterLines 剔注释/非法/Trim/去重",
+                fl.Count == 4 && fl[0] == "2026-11-05|提交周报" && fl[3] == "2026-01-01 2026-01-05|出差",
+                fl.Count + ":" + (fl.Count > 0 ? fl[0] : ""));
+            List<string> m1 = FeishuSync.Merge(
+                new List<string> { "2026-01-01|A", "2026-01-02|B" },
+                new List<string> { "2026-01-01|A", "2026-01-02|B", "2026-01-03|C" },
+                new List<string> { "2026-01-02|B" });
+            Check(lines, ref fails, "三方合并 本地增+远端删",
+                m1.Count == 2 && m1.Contains("2026-01-02|B") && m1.Contains("2026-01-03|C"),
+                string.Join(",", m1.ToArray()));
+            List<string> m2 = FeishuSync.Merge(
+                new List<string> { "2026-01-01|A" },
+                new List<string> { "2026-01-01|A" },
+                new List<string> { "2026-01-01|A", "农历 08-15|中秋" });
+            Check(lines, ref fails, "三方合并 远端增(手机端)", m2.Count == 2 && m2.Contains("农历 08-15|中秋"),
+                string.Join(",", m2.ToArray()));
+            List<string> m3 = FeishuSync.Merge(
+                new List<string> { "2026-01-01|A" },
+                new List<string> { "2026-01-01|A本地版" },
+                new List<string> { "2026-01-01|A远端版" });
+            Check(lines, ref fails, "三方合并 冲突=两版都保留(宁多勿丢)",
+                m3.Count == 2 && m3.Contains("2026-01-01|A本地版") && m3.Contains("2026-01-01|A远端版"),
+                string.Join(",", m3.ToArray()));
+            List<string> m4 = FeishuSync.Merge(
+                new List<string> { },
+                new List<string> { "2026-01-01|A" },
+                new List<string> { "2026-01-02|B" });
+            Check(lines, ref fails, "三方合并 首连(快照空)=并集无删除", m4.Count == 2, string.Join(",", m4.ToArray()));
+            List<string> m5 = FeishuSync.Merge(
+                new List<string> { "2026-05-01|晚" },
+                new List<string> { "2026-05-01|晚", "倒数 2027-06-07|高考", "倒数 2027-06-07|高考" },
+                new List<string> { "2026-05-01|晚", "每年 01-01|新年", "2026-01-05|早" });
+            Check(lines, ref fails, "三方合并 去重+排序(倒数/每年/一次性)",
+                m5.Count == 4 && m5[0] == "倒数 2027-06-07|高考" && m5[1] == "每年 01-01|新年"
+                && m5[2] == "2026-01-05|早" && m5[3] == "2026-05-01|晚",
+                string.Join(",", m5.ToArray()));
+            Check(lines, ref fails, "SameSet 忽略顺序/重复", FeishuSync.SameSet(
+                new List<string> { "a", "b" }, new List<string> { "b", "a", "a" })
+                && !FeishuSync.SameSet(new List<string> { "a", "b" }, new List<string> { "a", "c" }), "");
+            Check(lines, ref fails, "同步摘要 一次性+时间+提前",
+                FeishuSync.DescribeLine("提前 3 2026-11-05|15:00 例会") == "2026-11-05 提前3天 15:00 例会",
+                FeishuSync.DescribeLine("提前 3 2026-11-05|15:00 例会"));
+            Check(lines, ref fails, "同步摘要 农历/倒数",
+                FeishuSync.DescribeLine("农历 08-15|妈妈生日") == "农历每年 08-15 妈妈生日"
+                && FeishuSync.DescribeLine("倒数 2027-06-07|高考") == "倒数日 2027-06-07 高考",
+                FeishuSync.DescribeLine("农历 08-15|妈妈生日") + "/" + FeishuSync.DescribeLine("倒数 2027-06-07|高考"));
+            Check(lines, ref fails, "同步摘要 跨天",
+                FeishuSync.DescribeLine("2026-01-01 2026-01-05|出差") == "2026-01-01 至 2026-01-05 出差",
+                FeishuSync.DescribeLine("2026-01-01 2026-01-05|出差"));
+            string snapTmp = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-snap.txt");
+            List<string> snapIn = new List<string>();
+            snapIn.Add("2026-01-01|A");
+            snapIn.Add("每年 01-01|新年");
+            FeishuSync.SaveSnapshotTo(snapTmp, snapIn, "appTest");
+            List<string> snapBack = FeishuSync.LoadSnapshotFrom(snapTmp, "appTest");
+            Check(lines, ref fails, "快照保存/加载往返",
+                snapBack.Count == 2 && snapBack[0] == "2026-01-01|A" && snapBack[1] == "每年 01-01|新年",
+                snapBack.Count.ToString());
+            Check(lines, ref fails, "快照 换表作废", FeishuSync.LoadSnapshotFrom(snapTmp, "appOther").Count == 0, "");
+            try { File.Delete(snapTmp); } catch { }
+
             lines.Add("");
             lines.Add(fails == 0 ? "RESULT: ALL PASS (" + lines.Count + " checks)" : "RESULT: " + fails + " FAILURES");
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest-result.txt");
@@ -418,6 +537,15 @@ namespace ChinaClock
         public static int RemindAdvanceMinutes = 0;  // 日程到点提醒提前量（分钟，0=到点才提醒）
         public static bool HotkeyEnabled = true;     // 全局热键 Ctrl+Alt+C 开/关日历面板
         public static int PanelX = -1, PanelY = -1;  // 日历面板记忆位置（-1=自动锚在时钟旁；拖动头部后记录）
+        // 飞书多端同步（B10）：App Secret 经 DPAPI 加密后存 FeishuSecretEnc（明文不落盘）
+        public static bool FeishuEnabled = false;
+        public static string FeishuAppId = "";
+        public static string FeishuSecretEnc = "";
+        public static string FeishuTableApp = "";   // 多维表格 app_token
+        public static string FeishuTableId = "";
+        public static string FeishuDocUrl = "";     // 表格打开链接（手机端入口）
+        public static int FeishuPollMinutes = 2;    // 轮询间隔（分钟，1/2/5/10）
+        public static string FeishuLastSync = "";
 
         public static readonly string FilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -456,10 +584,32 @@ namespace ChinaClock
                         case "HotkeyEnabled": HotkeyEnabled = GetBool(v, HotkeyEnabled); break;
                         case "PanelX": PanelX = GetInt(v, PanelX); break;
                         case "PanelY": PanelY = GetInt(v, PanelY); break;
+                        case "FeishuEnabled": FeishuEnabled = GetBool(v, FeishuEnabled); break;
+                        case "FeishuAppId": FeishuAppId = v; break;
+                        case "FeishuSecretEnc": FeishuSecretEnc = v; break;
+                        case "FeishuTableApp": FeishuTableApp = v; break;
+                        case "FeishuTableId": FeishuTableId = v; break;
+                        case "FeishuDocUrl": FeishuDocUrl = v; break;
+                        case "FeishuPollMinutes": FeishuPollMinutes = GetInt(v, FeishuPollMinutes); break;
+                        case "FeishuLastSync": FeishuLastSync = v; break;
                     }
                 }
             }
             catch { }
+        }
+
+        // 解密缓存：轮询频繁，避免每次都做 DPAPI 解密
+        private static string _secretCache, _secretCacheFrom;
+        public static string FeishuSecret
+        {
+            get
+            {
+                if (FeishuSecretEnc.Length == 0) return "";
+                if (_secretCacheFrom == FeishuSecretEnc && _secretCache != null) return _secretCache;
+                _secretCache = DpCred.Unprotect(FeishuSecretEnc);
+                _secretCacheFrom = FeishuSecretEnc;
+                return _secretCache;
+            }
         }
 
         public static void Save()
@@ -488,6 +638,14 @@ namespace ChinaClock
                 lines.Add("HotkeyEnabled=" + HotkeyEnabled);
                 lines.Add("PanelX=" + PanelX);
                 lines.Add("PanelY=" + PanelY);
+                lines.Add("FeishuEnabled=" + FeishuEnabled);
+                lines.Add("FeishuAppId=" + FeishuAppId);
+                lines.Add("FeishuSecretEnc=" + FeishuSecretEnc);
+                lines.Add("FeishuTableApp=" + FeishuTableApp);
+                lines.Add("FeishuTableId=" + FeishuTableId);
+                lines.Add("FeishuDocUrl=" + FeishuDocUrl);
+                lines.Add("FeishuPollMinutes=" + FeishuPollMinutes);
+                lines.Add("FeishuLastSync=" + FeishuLastSync);
                 File.WriteAllLines(FilePath, lines.ToArray());
             }
             catch { }
@@ -496,8 +654,9 @@ namespace ChinaClock
         private static bool GetBool(string v, bool fallback) { bool b; return bool.TryParse(v, out b) ? b : fallback; }
         private static int GetInt(string v, int fallback) { int i; return int.TryParse(v, out i) ? i : fallback; }
 
-        // 恢复默认设置（只动 settings.ini 对应项；agenda.txt/holidays.txt 用户数据不受影响）
-        public static void ResetToDefaults()
+    // 恢复默认设置（只动 settings.ini 对应项；agenda.txt/holidays.txt 用户数据
+    // 与飞书同步配置不受影响）
+    public static void ResetToDefaults()
         {
             ShowSeconds = true;
             ShowWeekday = true;
@@ -690,6 +849,29 @@ namespace ChinaClock
                 (int)Math.Round(a.G + (b.G - a.G) * t),
                 (int)Math.Round(a.B + (b.B - a.B) * t));
         }
+    }
+
+    // 公共自绘小工具：圆角路径（原 CalendarPanel / AgendaEditor / RoundButton 三处重复实现，收敛到一处）
+    internal static class UiDraw
+    {
+        public static GraphicsPath RoundedPath(Rectangle r, int rad)
+        {
+            var p = new GraphicsPath();
+            int d = rad * 2;
+            if (d < 2 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    // 双缓冲 Panel：悬停/滚动频繁重绘时避免"擦背景→重绘"两段式闪烁
+    internal sealed class DbPanel : Panel
+    {
+        public DbPanel() { DoubleBuffered = true; }
     }
 
     // ============================ 假日数据源 ============================
@@ -1103,6 +1285,84 @@ namespace ChinaClock
                     it.Text = s;
                     _items.Add(it);
                 }
+            WriteFile();
+        }
+
+        // 全量替换有效日程（飞书同步引擎用，可能在后台线程调用）：
+        // 先本地构建完整列表再一次性换引用，避免与 UI 线程枚举 _items 竞态
+        public static void ReplaceAll(List<string> lines)
+        {
+            var built = new List<AgendaItem>();
+            int seq = 0;
+            foreach (string t in lines)
+            {
+                AgendaItem it = ParseLine(t);
+                if (it != null) { it.Seq = seq++; built.Add(it); }
+            }
+            _items = built;
+            WriteFile();
+        }
+
+        // 当前有效日程行（Trim 后、非注释、可解析、去重）——同步身份与上传来源
+        public static List<string> ValidLines()
+        {
+            try { return FilterLines(File.ReadAllLines(FilePath)); }
+            catch { return new List<string>(); }
+        }
+
+        // 纯函数（--selftest 覆盖）：原始行 → 有效日程行（保序、去重、剔注释与非法行）
+        internal static List<string> FilterLines(string[] raw)
+        {
+            var list = new List<string>();
+            var seen = new HashSet<string>();
+            if (raw != null)
+                foreach (string r in raw)
+                {
+                    string t = r.Trim();
+                    if (t.Length == 0 || t.StartsWith("#")) continue;
+                    if (ParseLine(t) == null) continue;
+                    if (seen.Add(t)) list.Add(t);
+                }
+            return list;
+        }
+
+        // 供日程管理弹窗：全量条目副本（文件顺序）
+        internal static List<AgendaItem> AllItems()
+        {
+            EnsureLoaded();
+            return new List<AgendaItem>(_items);
+        }
+
+        // 供日程管理弹窗：全量替换并写盘（规范格式）
+        internal static void SaveItems(List<AgendaItem> items)
+        {
+            var next = items != null ? items : new List<AgendaItem>();
+            int seq = 0;
+            foreach (AgendaItem it in next) it.Seq = seq++;
+            _items = next;
+            WriteFile();
+        }
+
+        // 单条日程 → 规范行（WriteFile 与日程管理弹窗的保存预览共用）
+        internal static string BuildLine(AgendaItem it)
+        {
+            string datePart;
+            if (it.Countdown) datePart = "倒数 " + it.Date.ToString("yyyy-MM-dd");
+            else if (it.Yearly)
+                datePart = (it.LunarMonth > 0 ? "农历 " : "每年 ")
+                    + (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
+                                         : it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"));
+            else
+                datePart = it.EndDate > it.Date
+                    ? it.Date.ToString("yyyy-MM-dd") + " " + it.EndDate.ToString("yyyy-MM-dd")
+                    : it.Date.ToString("yyyy-MM-dd");
+            if (it.AdvanceDays > 0) datePart = "提前 " + it.AdvanceDays + " " + datePart;
+            return datePart + "|" + LineText(it);
+        }
+
+        // canonical 写盘：倒数 → 每年（农历在前） → 一次性（按日期）；表头注释重生成
+        private static void WriteFile()
+        {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
@@ -1115,25 +1375,13 @@ namespace ChinaClock
                 lines.Add("#   2026-01-01 2026-01-05|出差 跨天日程（区间内每天显示，可带时间提醒）");
                 lines.Add("#   提前 3 2027-06-07|高考     提前 3 天弹提醒（也可加在 倒数/每年 前面）");
                 lines.Add("# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒");
-                foreach (AgendaItem it in _items) if (it.Countdown)
-                        lines.Add("倒数 " + it.Date.ToString("yyyy-MM-dd") + "|" + LineText(it));
-                foreach (AgendaItem it in _items) if (it.Yearly)
-                        lines.Add((it.LunarMonth > 0 ? "农历 " : "每年 ") +
-                            (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
-                                               : it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"))
-                            + "|" + LineText(it));
+                foreach (AgendaItem it in _items) if (it.Countdown) lines.Add(BuildLine(it));
+                foreach (AgendaItem it in _items) if (it.Yearly) lines.Add(BuildLine(it));
                 List<AgendaItem> once = new List<AgendaItem>();
                 foreach (AgendaItem it in _items) if (!it.Yearly && !it.Countdown) once.Add(it);
                 once.Sort(delegate(AgendaItem a, AgendaItem b) { return a.Date.CompareTo(b.Date); });
-                foreach (AgendaItem it in once)
-                {
-                    // 跨天条目写成 "开始 结束|内容"、提前条目带 "提前 N " 前缀，保留原样
-                    string datePart = (it.AdvanceDays > 0 ? "提前 " + it.AdvanceDays + " " : "")
-                        + (it.EndDate > it.Date
-                        ? it.Date.ToString("yyyy-MM-dd") + " " + it.EndDate.ToString("yyyy-MM-dd")
-                        : it.Date.ToString("yyyy-MM-dd"));
-                    lines.Add(datePart + "|" + LineText(it));
-                }
+                // 跨天条目写成 "开始 结束|内容"、提前条目带 "提前 N " 前缀（BuildLine 与日程管理弹窗的保存预览共用）
+                foreach (AgendaItem it in once) lines.Add(BuildLine(it));
                 File.WriteAllLines(FilePath, lines.ToArray());
             }
             catch { }
@@ -3413,15 +3661,7 @@ namespace ChinaClock
 
         private static GraphicsPath RoundedPath(Rectangle r, int rad)
         {
-            var p = new GraphicsPath();
-            int d = rad * 2;
-            if (d < 2 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
+            return UiDraw.RoundedPath(r, rad); // 公共实现（UiDraw）
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -3460,15 +3700,7 @@ namespace ChinaClock
 
         private static GraphicsPath Rounded(Rectangle r, int rad)
         {
-            var p = new GraphicsPath();
-            int d = rad * 2;
-            if (d < 2 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
+            return UiDraw.RoundedPath(r, rad); // 公共实现（UiDraw）
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -3635,15 +3867,7 @@ namespace ChinaClock
 
         private static GraphicsPath RoundedPath(Rectangle r, int rad)
         {
-            var p = new GraphicsPath();
-            int d = rad * 2;
-            if (d < 2 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d - 1, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d - 1, r.Bottom - d - 1, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d - 1, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
+            return UiDraw.RoundedPath(r, rad); // 公共实现（UiDraw）
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -3708,17 +3932,2277 @@ namespace ChinaClock
                 if (t.Length > 0) items.Add(t);
             }
             AgendaStore.Set(_day, items);
+            FeishuSync.PushSoon(); // 编辑后立即推送飞书（未启用时为空操作）
             _owner.Invalidate();
             Close();
         }
     }
 
+    // ============================ 飞书同步 ============================
+
+    // 多端同步（B10）：日程 agenda.txt ↔ 飞书多维表格，手机/其他电脑经飞书 App
+    // 直接编辑同一张表即可互通。
+    // 隐私原则：数据只写入用户自己租户的云文档，不经过任何第三方服务器；
+    // 用户在开发者后台创建"企业自建应用"（开启机器人能力），凭据只存本机
+    // （App Secret 经 DPAPI 按当前用户加密），应用身份即可完成全部操作，无 OAuth。
+    // 同步模型：本地行集合 / 远端「日程」列记录集合 / 上次两端共同快照，
+    // 三方按行文本做集合合并——原始行文本即唯一身份，六种日程格式（含农历）
+    // 无损往返；两端同时改同一条文本行时两个新行都保留（宁多勿丢）。
+
+    // 极简 JSON 解析/编码（RFC 8259 常用子集）：对象→Dictionary<string,object>、
+    // 数组→List<object>、字符串→string、数字→double、布尔、null。
+    // 纯函数（--selftest 覆盖转义/嵌套/非法输入）。手写而不引 System.Web.Extensions：
+    // 保持"零新增引用、单条 csc 命令"的构建约定
+    internal static class Json
+    {
+        public static object Parse(string s)
+        {
+            if (s == null) return null;
+            try
+            {
+                int i = 0;
+                object v = Value(s, ref i);
+                Ws(s, ref i);
+                return i == s.Length ? v : null; // 尾部有剩余内容 → 非法
+            }
+            catch { return null; }
+        }
+
+        public static Dictionary<string, object> Obj(object o) { return o as Dictionary<string, object>; }
+        public static List<object> Arr(object o) { return o as List<object>; }
+        public static object Val(Dictionary<string, object> d, string key)
+        {
+            if (d == null) return null;
+            object v;
+            return d.TryGetValue(key, out v) ? v : null;
+        }
+        public static string Str(Dictionary<string, object> d, string key) { return Val(d, key) as string; }
+        public static double Num(Dictionary<string, object> d, string key, double fallback)
+        {
+            object v = Val(d, key);
+            return v is double ? (double)v : fallback;
+        }
+
+        private static void Ws(string s, ref int i)
+        {
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+        }
+
+        private static object Value(string s, ref int i)
+        {
+            Ws(s, ref i);
+            if (i >= s.Length) throw new FormatException("eof");
+            char c = s[i];
+            if (c == '{') return ObjVal(s, ref i);
+            if (c == '[') return ArrVal(s, ref i);
+            if (c == '"') return StrVal(s, ref i);
+            if (Match(s, ref i, "true")) return true;
+            if (Match(s, ref i, "false")) return false;
+            if (Match(s, ref i, "null")) return null;
+            return NumVal(s, ref i);
+        }
+
+        private static bool Match(string s, ref int i, string lit)
+        {
+            if (i + lit.Length <= s.Length && s.Substring(i, lit.Length) == lit) { i += lit.Length; return true; }
+            return false;
+        }
+
+        private static object ObjVal(string s, ref int i)
+        {
+            var d = new Dictionary<string, object>();
+            i++;
+            Ws(s, ref i);
+            if (i < s.Length && s[i] == '}') { i++; return d; }
+            while (true)
+            {
+                Ws(s, ref i);
+                if (i >= s.Length || s[i] != '"') throw new FormatException("key");
+                string k = StrVal(s, ref i);
+                Ws(s, ref i);
+                if (i >= s.Length || s[i] != ':') throw new FormatException("colon");
+                i++;
+                d[k] = Value(s, ref i);
+                Ws(s, ref i);
+                if (i >= s.Length) throw new FormatException("obj-eof");
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == '}') { i++; return d; }
+                throw new FormatException("obj-sep");
+            }
+        }
+
+        private static object ArrVal(string s, ref int i)
+        {
+            var list = new List<object>();
+            i++;
+            Ws(s, ref i);
+            if (i < s.Length && s[i] == ']') { i++; return list; }
+            while (true)
+            {
+                list.Add(Value(s, ref i));
+                Ws(s, ref i);
+                if (i >= s.Length) throw new FormatException("arr-eof");
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == ']') { i++; return list; }
+                throw new FormatException("arr-sep");
+            }
+        }
+
+        private static string StrVal(string s, ref int i)
+        {
+            i++; // 开引号
+            var sb = new StringBuilder();
+            while (true)
+            {
+                if (i >= s.Length) throw new FormatException("str-eof");
+                char c = s[i++];
+                if (c == '"') return sb.ToString();
+                if (c != '\\') { sb.Append(c); continue; }
+                if (i >= s.Length) throw new FormatException("esc-eof");
+                char e = s[i++];
+                switch (e)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 > s.Length) throw new FormatException("u-eof");
+                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
+                        i += 4;
+                        break;
+                    default: throw new FormatException("esc");
+                }
+            }
+        }
+
+        private static object NumVal(string s, ref int i)
+        {
+            int start = i;
+            while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) i++;
+            double d;
+            if (!double.TryParse(s.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                throw new FormatException("num");
+            return d;
+        }
+
+        // 字符串字面量编码（请求体拼装用）
+        public static string Encode(string s)
+        {
+            var sb = new StringBuilder("\"");
+            if (s != null)
+                foreach (char c in s)
+                {
+                    switch (c)
+                    {
+                        case '"': sb.Append("\\\""); break;
+                        case '\\': sb.Append("\\\\"); break;
+                        case '\n': sb.Append("\\n"); break;
+                        case '\r': sb.Append("\\r"); break;
+                        case '\t': sb.Append("\\t"); break;
+                        default:
+                            if (c < 0x20) sb.Append("\\u" + ((int)c).ToString("x4"));
+                            else sb.Append(c);
+                            break;
+                    }
+                }
+            sb.Append('"');
+            return sb.ToString();
+        }
+    }
+
+    // DPAPI（crypt32，按当前 Windows 用户加密）。App Secret 落盘为 base64 密文，
+    // 明文只在内存；换机器/换用户无法解密（需重新填写）
+    internal static class DpCred
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DataBlob { public int cbData; public IntPtr pbData; }
+        [DllImport("crypt32.dll", SetLastError = true)]
+        private static extern bool CryptProtectData(ref DataBlob input, string desc, IntPtr ent, int entLen, IntPtr prompt, int flags, ref DataBlob output);
+        [DllImport("crypt32.dll", SetLastError = true)]
+        private static extern bool CryptUnprotectData(ref DataBlob input, IntPtr desc, IntPtr ent, int entLen, IntPtr prompt, int flags, ref DataBlob output);
+        private const int UiForbidden = 0x1;
+
+        private static DataBlob Blob(byte[] data)
+        {
+            DataBlob b = new DataBlob();
+            b.cbData = data.Length;
+            b.pbData = Marshal.AllocHGlobal(data.Length);
+            Marshal.Copy(data, 0, b.pbData, data.Length);
+            return b;
+        }
+        private static void Free(DataBlob b) { if (b.pbData != IntPtr.Zero) Marshal.FreeHGlobal(b.pbData); }
+
+        public static string Protect(string plain)
+        {
+            if (string.IsNullOrEmpty(plain)) return "";
+            try
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(plain);
+                DataBlob inp = Blob(bytes), outp = new DataBlob();
+                try
+                {
+                    if (!CryptProtectData(ref inp, "ChinaClock.Feishu", IntPtr.Zero, 0, IntPtr.Zero, UiForbidden, ref outp)) return "";
+                    byte[] enc = new byte[outp.cbData];
+                    Marshal.Copy(outp.pbData, enc, 0, outp.cbData);
+                    return Convert.ToBase64String(enc);
+                }
+                finally { Free(inp); Free(outp); }
+            }
+            catch { return ""; }
+        }
+
+        public static string Unprotect(string base64)
+        {
+            if (string.IsNullOrEmpty(base64)) return "";
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(base64);
+                DataBlob inp = Blob(bytes), outp = new DataBlob();
+                try
+                {
+                    if (!CryptUnprotectData(ref inp, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero, UiForbidden, ref outp)) return "";
+                    byte[] enc = new byte[outp.cbData];
+                    Marshal.Copy(outp.pbData, enc, 0, outp.cbData);
+                    return Encoding.UTF8.GetString(enc);
+                }
+                finally { Free(inp); Free(outp); }
+            }
+            catch { return ""; }
+        }
+    }
+
+    // 飞书开放平台最小客户端：tenant_access_token（2h 缓存）+ 多维表格记录
+    // + 云文档链接分享。全部 HTTPS REST（HttpWebRequest + Json），零第三方依赖。
+    // 权限只需两个 scope：bitable:app（多维表格）与 drive:drive（自动建表后的链接分享）
+    internal static class FeishuApi
+    {
+        public const string ConsoleUrl = "https://open.feishu.cn/app";
+        public const string ScopeBitable = "bitable:app"; // 查看、评论、编辑和管理多维表格
+        public const string ScopeDrive = "drive:drive";   // 查看、编辑和管理云空间中所有文件
+
+        private static string _token = "";
+        private static DateTime _tokenExp = DateTime.MinValue;
+        private static readonly object _lock = new object();
+        public static string LastError = "";
+
+        static FeishuApi() { try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { } } // TLS 1.2
+
+        private static string HttpJson(string url, string method, string body, string token, out int status)
+        {
+            status = 0;
+            LastError = "";
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = method;
+                req.ContentType = "application/json; charset=utf-8";
+                req.UserAgent = "ChinaClock/1.0";
+                req.Timeout = 15000;
+                req.ReadWriteTimeout = 15000;
+                if (!string.IsNullOrEmpty(token)) req.Headers["Authorization"] = "Bearer " + token;
+                if (body != null)
+                {
+                    byte[] bs = Encoding.UTF8.GetBytes(body);
+                    req.ContentLength = bs.Length;
+                    using (Stream st = req.GetRequestStream()) st.Write(bs, 0, bs.Length);
+                }
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    status = (int)resp.StatusCode;
+                    return sr.ReadToEnd();
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse er = ex.Response as HttpWebResponse;
+                if (er != null)
+                {
+                    status = (int)er.StatusCode;
+                    using (StreamReader sr = new StreamReader(er.GetResponseStream(), Encoding.UTF8)) LastError = sr.ReadToEnd();
+                }
+                else LastError = ex.Message;
+                return null;
+            }
+            catch (Exception ex) { LastError = ex.Message; return null; }
+        }
+
+        // 飞书业务错误码 → 人类可读（权限缺失附引导）
+        private static string Describe(Dictionary<string, object> d, string where)
+        {
+            int code = (int)Json.Num(d, "code", -1);
+            string msg = Json.Str(d, "msg");
+            string s = where + "失败：" + (code >= 0 ? "[" + code + "] " : "") +
+                (msg != null && msg.Length > 0 ? msg : (LastError.Length > 0 ? LastError : "网络错误"));
+            if (msg != null && (msg.IndexOf("permission", StringComparison.OrdinalIgnoreCase) >= 0
+                || msg.IndexOf("scope", StringComparison.OrdinalIgnoreCase) >= 0
+                || msg.IndexOf("权限") >= 0))
+                s += "\n缺少 API 权限：开发者后台 → 权限管理，开通权限清单后重试";
+            return s;
+        }
+
+        // tenant_access_token（应用身份）。2h 有效，本地缓存留 5 分钟余量；
+        // 换 token 无需任何用户交互。失败返回 null 并置 LastError
+        public static string GetToken(bool force)
+        {
+            lock (_lock)
+            {
+                if (!force && _token.Length > 0 && DateTime.Now < _tokenExp) return _token;
+                if (Settings.FeishuAppId.Length == 0 || Settings.FeishuSecret.Length == 0)
+                {
+                    LastError = "未填写应用凭据";
+                    return null;
+                }
+                int status;
+                string body = "{\"app_id\":" + Json.Encode(Settings.FeishuAppId) +
+                    ",\"app_secret\":" + Json.Encode(Settings.FeishuSecret) + "}";
+                string resp = HttpJson("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                    "POST", body, null, out status);
+                Dictionary<string, object> d = Json.Obj(Json.Parse(resp));
+                if (d == null) { if (LastError.Length == 0) LastError = "网络错误"; return null; }
+                string tk = Json.Str(d, "tenant_access_token");
+                if (string.IsNullOrEmpty(tk)) { LastError = Describe(d, "鉴权"); return null; }
+                _token = tk;
+                double exp = Json.Num(d, "expire", 7200);
+                if (exp < 600) exp = 600;
+                _tokenExp = DateTime.Now.AddSeconds(exp - 300);
+                return _token;
+            }
+        }
+
+        private static bool CodeOk(Dictionary<string, object> d) { return d != null && (int)Json.Num(d, "code", -1) == 0; }
+
+        // 新建多维表格（含一个空数据表）。真实响应包裹在 data.app 下（实测）：
+        // {"code":0,"data":{"app":{"app_token":..,"default_table_id":..,"url":..}},"msg":"success"}
+        // 成功返回 app_token，并经 out 带回 default_table_id 与打开链接（可空）
+        public static string BitableCreate(string name, out string tableId, out string url)
+        {
+            tableId = null;
+            url = null;
+            string tk = GetToken(false);
+            if (tk == null) return null;
+            int st;
+            string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps", "POST",
+                "{\"name\":" + Json.Encode(name) + "}", tk, out st);
+            var top = Json.Obj(Json.Parse(resp));
+            var data = top != null ? Json.Obj(Json.Val(top, "data")) : null;
+            var app = data != null ? Json.Obj(Json.Val(data, "app")) : null;
+            if (app == null || string.IsNullOrEmpty(Json.Str(app, "app_token")))
+            {
+                LastError = Describe(top, "创建表格");
+                // code=0 却取不到字段 → 响应结构与预期不符，附原始片段便于定位
+                if (top != null && (int)Json.Num(top, "code", -1) == 0)
+                    LastError += "\n（响应结构与预期不符，原始内容：" + Truncate(resp, 200) + "）";
+                return null;
+            }
+            tableId = Json.Str(app, "default_table_id");
+            url = Json.Str(app, "url");
+            return Json.Str(app, "app_token");
+        }
+
+        private static string Truncate(string s, int n)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Length <= n ? s : s.Substring(0, n) + "…";
+        }
+
+        // 默认数据表 id（列表取第一个）
+        public static string BitableDefaultTable(string appToken)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return null;
+            int st;
+            string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken + "/tables?page_size=20",
+                "GET", null, tk, out st);
+            var data = Json.Obj(Json.Val(Json.Obj(Json.Parse(resp)), "data"));
+            List<object> items = data != null ? Json.Arr(Json.Val(data, "items")) : null;
+            if (items != null && items.Count > 0)
+            {
+                var t = Json.Obj(items[0]);
+                if (t != null && !string.IsNullOrEmpty(Json.Str(t, "table_id"))) return Json.Str(t, "table_id");
+            }
+            LastError = Describe(Json.Obj(Json.Parse(resp)), "读取数据表");
+            return null;
+        }
+
+        // 注：meta（GET /apps/{token}）响应的 data.app 不含 url，打开链接只在建表
+        // 响应里有——保存后复用，不做二次获取
+
+        // 确保文本字段存在（type 1 = 多行文本）；已存在则跳过
+        public static bool FieldEnsure(string appToken, string tableId, string fieldName)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return false;
+            int st;
+            string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
+                "/tables/" + tableId + "/fields?page_size=100", "GET", null, tk, out st);
+            var data = Json.Obj(Json.Val(Json.Obj(Json.Parse(resp)), "data"));
+            List<object> items = data != null ? Json.Arr(Json.Val(data, "items")) : null;
+            if (items == null) { LastError = Describe(Json.Obj(Json.Parse(resp)), "读取字段"); return false; }
+            foreach (object o in items)
+            {
+                var f = Json.Obj(o);
+                if (f != null && Json.Str(f, "field_name") == fieldName) return true;
+            }
+            string resp2 = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
+                "/tables/" + tableId + "/fields", "POST",
+                "{\"field_name\":" + Json.Encode(fieldName) + ",\"type\":1}", tk, out st);
+            if (!CodeOk(Json.Obj(Json.Parse(resp2)))) { LastError = Describe(Json.Obj(Json.Parse(resp2)), "创建字段"); return false; }
+            return true;
+        }
+
+        // Bitable 文本字段取值：search 返回 segment 数组 [{"text":..}]，兼容纯字符串
+        internal static string FieldText(object v)
+        {
+            List<object> arr = v as List<object>;
+            if (arr != null)
+            {
+                var sb = new StringBuilder();
+                foreach (object seg in arr)
+                {
+                    var sd = Json.Obj(seg);
+                    if (sd != null) { string t = Json.Str(sd, "text"); if (t != null) sb.Append(t); }
+                    else if (seg is string) sb.Append((string)seg);
+                }
+                return sb.ToString();
+            }
+            return v as string;
+        }
+
+        // 全量拉取记录（分页）→ 平行数组 lines/ids（lines[i] 对应 ids[i]）
+        public static bool RecordsLoad(string appToken, string tableId, List<string> lines, List<string> ids)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return false;
+            lines.Clear();
+            ids.Clear();
+            string pageToken = null;
+            while (true)
+            {
+                string body = pageToken != null
+                    ? "{\"page_size\":500,\"page_token\":" + Json.Encode(pageToken) + "}"
+                    : "{\"page_size\":500}";
+                int st;
+                string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
+                    "/tables/" + tableId + "/records/search", "POST", body, tk, out st);
+                var d = Json.Obj(Json.Parse(resp));
+                var data = Json.Obj(Json.Val(d, "data"));
+                if (!CodeOk(d) || data == null) { LastError = Describe(d, "读取记录"); return false; }
+                List<object> items = Json.Arr(Json.Val(data, "items"));
+                if (items != null)
+                    foreach (object o in items)
+                    {
+                        var rec = Json.Obj(o);
+                        if (rec == null) continue;
+                        var fields = Json.Obj(Json.Val(rec, "fields"));
+                        string rid = Json.Str(rec, "record_id");
+                        string line = fields != null ? FieldText(Json.Val(fields, "日程")) : null;
+                        if (!string.IsNullOrEmpty(rid)) ids.Add(rid);
+                        lines.Add(line != null ? line.Trim() : "");
+                    }
+                if (Json.Val(data, "has_more") is bool && (bool)Json.Val(data, "has_more")) pageToken = Json.Str(data, "page_token");
+                else break;
+            }
+            return true;
+        }
+
+        // 批量新增（≤400/次，多维表格上限 500 内留余量）；fields：日程=原文，解析=可读摘要
+        public static bool RecordsCreate(string appToken, string tableId, List<string> lines)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return false;
+            for (int start = 0; start < lines.Count; start += 400)
+            {
+                var sb = new StringBuilder("{\"records\":[");
+                int end = Math.Min(start + 400, lines.Count);
+                for (int i = start; i < end; i++)
+                {
+                    if (i > start) sb.Append(',');
+                    sb.Append("{\"fields\":{\"日程\":").Append(Json.Encode(lines[i]))
+                        .Append(",\"解析\":").Append(Json.Encode(FeishuSync.DescribeLine(lines[i]))).Append("}}");
+                }
+                sb.Append("]}");
+                int st;
+                string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
+                    "/tables/" + tableId + "/records/batch_create", "POST", sb.ToString(), tk, out st);
+                if (!CodeOk(Json.Obj(Json.Parse(resp)))) { LastError = Describe(Json.Obj(Json.Parse(resp)), "上传日程"); return false; }
+            }
+            return true;
+        }
+
+        // 批量删除（≤400/次）
+        public static bool RecordsDelete(string appToken, string tableId, List<string> recordIds)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return false;
+            for (int start = 0; start < recordIds.Count; start += 400)
+            {
+                var sb = new StringBuilder("{\"records\":[");
+                int end = Math.Min(start + 400, recordIds.Count);
+                for (int i = start; i < end; i++)
+                {
+                    if (i > start) sb.Append(',');
+                    sb.Append(Json.Encode(recordIds[i]));
+                }
+                sb.Append("]}");
+                int st;
+                string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
+                    "/tables/" + tableId + "/records/batch_delete", "POST", sb.ToString(), tk, out st);
+                if (!CodeOk(Json.Obj(Json.Parse(resp)))) { LastError = Describe(Json.Obj(Json.Parse(resp)), "删除日程"); return false; }
+            }
+            return true;
+        }
+
+        // 链接分享设为"组织内获得链接的人可编辑"（个人租户=仅自己，隐私等价私有；
+        // 组织内其他成员编辑需自行斟酌）。外部分享显式关闭。失败不阻断同步
+        public static bool LinkShareEnable(string appToken)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return false;
+            int st;
+            string resp = HttpJson("https://open.feishu.cn/open-apis/drive/v1/permissions/" + appToken +
+                "/public?type=bitable&need_notification=false", "PATCH",
+                "{\"link_share_entity\":\"tenant_editable\",\"external_access\":false}", tk, out st);
+            return CodeOk(Json.Obj(Json.Parse(resp)));
+        }
+    }
+
+    // 同步引擎：三方行集合合并 + 轮询。由 _bgTimer（15s）触发 MaybePoll 节流，
+    // 实际网络操作在 ThreadPool；完成后切回 UI 线程刷新日程/弹气泡
+    internal static class FeishuSync
+    {
+        public static readonly string StatePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock", "feishu-sync-state.txt");
+
+        private static DateTime _lastPoll = DateTime.MinValue;
+        private static bool _busy;
+        private static DateTime _pushDue = DateTime.MinValue;   // 编辑后尽快推送
+        private static DateTime _lastErrNotify = DateTime.MinValue; // 同一错误 30 分钟内只弹一次
+        private static string _lastErrText = "";
+
+        // ClockForm 注入的 UI 钩子（已在 UI 线程调用）：气泡通知 / 日程变更刷新
+        internal static Action<string, string> Notify;
+        internal static Action ApplyUi;
+
+        // 日程编辑器保存后立即推送（不影响轮询节流）
+        public static void PushSoon() { if (Settings.FeishuEnabled) _pushDue = DateTime.Now; }
+
+        public static void MaybePoll(ClockForm clock)
+        {
+            if (!Settings.FeishuEnabled) return;
+            if (Settings.FeishuAppId.Length == 0 || Settings.FeishuSecretEnc.Length == 0) return;
+            if (Settings.FeishuTableApp.Length == 0 || Settings.FeishuTableId.Length == 0) return;
+            if (_busy) return;
+            int intervalMin = Settings.FeishuPollMinutes;
+            if (intervalMin < 1) intervalMin = 2;
+            bool due = _pushDue != DateTime.MinValue || (DateTime.Now - _lastPoll).TotalMinutes >= intervalMin;
+            if (!due) return;
+            _busy = true;
+            _lastPoll = DateTime.Now;
+            _pushDue = DateTime.MinValue;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool changed = false, fatal = false;
+                string msg = SyncOnce(out changed, out fatal);
+                try
+                {
+                    clock.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (changed && ApplyUi != null) { try { ApplyUi(); } catch { } }
+                        if (Notify != null)
+                        {
+                            if (changed) Notify("飞书同步", msg);
+                            else if (fatal && (msg != _lastErrText || (DateTime.Now - _lastErrNotify).TotalMinutes > 30))
+                            {
+                                _lastErrText = msg;
+                                _lastErrNotify = DateTime.Now;
+                                Notify("飞书同步失败", msg);
+                            }
+                        }
+                    });
+                }
+                catch { }
+                _busy = false;
+            });
+        }
+
+        // 单次完整同步（轮询与"立即同步"共用，须在后台线程调用）。
+        // changed=本地或远端内容发生变更；fatal=失败（保留旧快照，下次自动重试）。
+        // 返回状态文本（成功时同时写入 Settings.FeishuLastSync）
+        public static string SyncOnce(out bool changed, out bool fatal)
+        {
+            lock (_syncLock) { return SyncOnceInner(out changed, out fatal); }
+        }
+
+        private static readonly object _syncLock = new object();
+
+        private static string SyncOnceInner(out bool changed, out bool fatal)
+        {
+            changed = false;
+            fatal = false;
+            if (Settings.FeishuTableApp.Length == 0 || Settings.FeishuTableId.Length == 0)
+            {
+                fatal = true;
+                return "尚未连接飞书表格，请先在 设置 → 飞书同步 中完成连接";
+            }
+            string token = FeishuApi.GetToken(false);
+            if (token == null) { fatal = true; return FeishuApi.LastError; }
+
+            List<string> ids = new List<string>();
+            List<string> remote = new List<string>();
+            if (!FeishuApi.RecordsLoad(Settings.FeishuTableApp, Settings.FeishuTableId, remote, ids))
+            {
+                fatal = true;
+                return FeishuApi.LastError + "（表格可能被删除，可在飞书同步设置中重新连接）";
+            }
+
+            List<string> local = AgendaStore.ValidLines();
+            List<string> prev = LoadSnapshot();
+            List<string> merged = Merge(prev, local, remote);
+
+            // 本地落盘（远端来的变更）：先统计拉取条数再替换
+            List<string> addedRemote = new List<string>();
+            var lset = new HashSet<string>(local);
+            foreach (string s in merged) if (!lset.Contains(s)) addedRemote.Add(s);
+            if (addedRemote.Count > 0)
+            {
+                AgendaStore.ReplaceAll(merged);
+                changed = true;
+            }
+
+            // 远端更新（本地来的变更）：按行文本对位 record_id
+            List<string> toAdd = new List<string>();
+            var rset = new HashSet<string>(remote);
+            foreach (string s in merged) if (!rset.Contains(s)) toAdd.Add(s);
+            List<string> toDel = new List<string>();
+            var mset = new HashSet<string>(merged);
+            for (int i = 0; i < remote.Count && i < ids.Count; i++)
+                if (!mset.Contains(remote[i]) && ids[i].Length > 0) toDel.Add(ids[i]);
+            if (toAdd.Count > 0 && !FeishuApi.RecordsCreate(Settings.FeishuTableApp, Settings.FeishuTableId, toAdd))
+            {
+                fatal = true;
+                return FeishuApi.LastError;
+            }
+            if (toDel.Count > 0 && !FeishuApi.RecordsDelete(Settings.FeishuTableApp, Settings.FeishuTableId, toDel))
+            {
+                fatal = true;
+                return FeishuApi.LastError;
+            }
+            if (toAdd.Count > 0 || toDel.Count > 0)
+            {
+                // 校验远端确实收敛到 merged，否则保留旧快照下次重试
+                List<string> vLines = new List<string>(), vIds = new List<string>();
+                if (!FeishuApi.RecordsLoad(Settings.FeishuTableApp, Settings.FeishuTableId, vLines, vIds) || !SameSet(vLines, merged))
+                {
+                    fatal = true;
+                    return "远端未收敛，将在下次轮询重试：" + FeishuApi.LastError;
+                }
+                changed = true;
+            }
+
+            SaveSnapshot(merged, Settings.FeishuTableApp);
+            Settings.FeishuLastSync = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+            Settings.Save();
+            string head = "已是最新，共 " + merged.Count + " 条日程";
+            if (addedRemote.Count > 0 || toAdd.Count > 0 || toDel.Count > 0)
+            {
+                head = "已同步，共 " + merged.Count + " 条日程";
+                if (addedRemote.Count > 0) head += " · 拉取 " + addedRemote.Count;
+                if (toAdd.Count > 0) head += " · 上传 " + toAdd.Count;
+                if (toDel.Count > 0) head += " · 删除 " + toDel.Count;
+            }
+            return head;
+        }
+
+        // 向导"连接"：保存凭据（DPAPI 加密）→ 鉴权 → 建表/复用 → 字段/链接分享 →
+        // 首次全量同步。无用户交互；返回状态文本（成功含表格链接）
+        public static string Connect(string appId, string secret)
+        {
+            if (appId == null || appId.Trim().Length == 0) return "App ID 不能为空";
+            if ((secret == null || secret.Length == 0) && Settings.FeishuSecretEnc.Length == 0) return "App Secret 不能为空";
+            if (secret != null && secret.Length > 0)
+            {
+                string enc = DpCred.Protect(secret);
+                if (enc.Length == 0) return "凭据加密失败（DPAPI 不可用）";
+                Settings.FeishuSecretEnc = enc;
+            }
+            Settings.FeishuAppId = appId.Trim();
+            Settings.Save();
+
+            string token = FeishuApi.GetToken(true);
+            if (token == null) return FeishuApi.LastError + "\n请检查 App ID / App Secret，以及应用是否已启用";
+
+            // 已配置过表格 → 先校验可读；可读则复用并补齐字段/分享（幂等）；被删则走重建
+            if (Settings.FeishuTableApp.Length > 0)
+            {
+                List<string> probe = new List<string>(), probeIds = new List<string>();
+                if (!FeishuApi.RecordsLoad(Settings.FeishuTableApp, Settings.FeishuTableId, probe, probeIds))
+                {
+                    Settings.FeishuTableApp = "";
+                    Settings.FeishuTableId = "";
+                    Settings.FeishuDocUrl = "";
+                }
+                else
+                {
+                    if (!FeishuApi.FieldEnsure(Settings.FeishuTableApp, Settings.FeishuTableId, "日程")) return FeishuApi.LastError;
+                    FeishuApi.FieldEnsure(Settings.FeishuTableApp, Settings.FeishuTableId, "解析（自动生成）");
+                    FeishuApi.LinkShareEnable(Settings.FeishuTableApp); // 手机端打开用；失败可在文档里手动设置分享
+                }
+            }
+            if (Settings.FeishuTableApp.Length == 0)
+            {
+                string tid, docUrl;
+                string appToken = FeishuApi.BitableCreate("中国时钟 · 日程同步", out tid, out docUrl);
+                if (appToken == null) return FeishuApi.LastError;
+                if (string.IsNullOrEmpty(tid)) tid = FeishuApi.BitableDefaultTable(appToken); // 兜底：列表取第一个
+                if (string.IsNullOrEmpty(tid)) return FeishuApi.LastError;
+                Settings.FeishuTableApp = appToken;
+                Settings.FeishuTableId = tid;
+                if (!FeishuApi.FieldEnsure(appToken, tid, "日程")) return FeishuApi.LastError;
+                FeishuApi.FieldEnsure(appToken, tid, "解析（自动生成）"); // 展示列，失败不阻断
+                FeishuApi.LinkShareEnable(appToken);
+                Settings.FeishuDocUrl = docUrl != null ? docUrl : "";
+                SaveSnapshot(new List<string>(), appToken); // 新空表：从零开始（本地全量上传、无删除）
+                Settings.Save();
+            }
+
+            Settings.FeishuEnabled = true;
+            Settings.Save();
+
+            bool changed, fatal;
+            string msg = SyncOnce(out changed, out fatal);
+            if (fatal) return "已连接，但首次同步失败：" + msg;
+            return "已连接并完成首次同步：" + msg + (Settings.FeishuDocUrl.Length > 0 ? "\n" + Settings.FeishuDocUrl : "");
+        }
+
+        // ---------- 三方合并（纯函数，--selftest 覆盖） ----------
+
+        // prev=上次两端共同状态；本地/远端各自的增删都生效。同一行文本两端同时
+        // 改（=一边删旧行一边加新行）时两个新行都保留，宁多勿丢。
+        // 快照丢失（首连/换表/删状态文件）时 prev=∅ → 只并集、不产生删除，防误删
+        internal static List<string> Merge(List<string> prev, List<string> local, List<string> remote)
+        {
+            var P = new HashSet<string>(prev);
+            var L = new HashSet<string>(local);
+            var R = new HashSet<string>(remote);
+            var addedL = new HashSet<string>(L); addedL.ExceptWith(P);
+            var removedL = new HashSet<string>(P); removedL.ExceptWith(L);
+            var addedR = new HashSet<string>(R); addedR.ExceptWith(P);
+            var removedR = new HashSet<string>(P); removedR.ExceptWith(R);
+            var result = new HashSet<string>(P);
+            result.IntersectWith(L);
+            result.IntersectWith(R);
+            foreach (string s in addedL) if (!removedR.Contains(s)) result.Add(s);
+            foreach (string s in addedR) if (!removedL.Contains(s)) result.Add(s);
+            List<string> list = new List<string>(result);
+            list.Sort(CompareLines);
+            return list;
+        }
+
+        internal static bool SameSet(List<string> a, List<string> b)
+        {
+            var sa = new HashSet<string>(a);
+            var sb = new HashSet<string>(b);
+            if (sa.Count != sb.Count) return false;
+            foreach (string s in sa) if (!sb.Contains(s)) return false;
+            return true;
+        }
+
+        // 行排序键：倒数 → 农历每年 → 公历每年 → 一次性（按日期/时间），与
+        // AgendaStore.WriteFile 的分组顺序一致；同文本天然稳定
+        internal static int Rank(AgendaItem it)
+        {
+            return it.Countdown ? 0 : (it.LunarMonth > 0 ? 1 : (it.SolarMonth > 0 ? 2 : 3));
+        }
+
+        internal static int CompareLines(string a, string b)
+        {
+            AgendaItem x = AgendaStore.ParseLine(a), y = AgendaStore.ParseLine(b);
+            int rx = x != null ? Rank(x) : 9, ry = y != null ? Rank(y) : 9;
+            if (rx != ry) return rx - ry;
+            if (x != null && y != null)
+            {
+                if (rx == 1) { int c = (x.LunarMonth * 100 + x.LunarDay) - (y.LunarMonth * 100 + y.LunarDay); if (c != 0) return c; }
+                if (rx == 2) { int c = (x.SolarMonth * 100 + x.SolarDay) - (y.SolarMonth * 100 + y.SolarDay); if (c != 0) return c; }
+                if (rx == 3)
+                {
+                    int c = x.Date.CompareTo(y.Date);
+                    if (c != 0) return c;
+                    c = string.CompareOrdinal(x.Time ?? "", y.Time ?? "");
+                    if (c != 0) return c;
+                }
+            }
+            return string.CompareOrdinal(a, b);
+        }
+
+        // 远端「解析」列展示文本（手机端可读；权威内容在「日程」列）
+        public static string DescribeLine(string line)
+        {
+            AgendaItem it = AgendaStore.ParseLine(line);
+            if (it == null) return "";
+            var sb = new StringBuilder();
+            if (it.Countdown) sb.Append("倒数日 " + it.Date.ToString("yyyy-MM-dd") + " ");
+            else if (it.LunarMonth > 0) sb.Append("农历每年 " + it.LunarMonth.ToString("00") + "-" + it.LunarDay.ToString("00") + " ");
+            else if (it.SolarMonth > 0) sb.Append("每年 " + it.SolarMonth.ToString("00") + "-" + it.SolarDay.ToString("00") + " ");
+            else
+            {
+                sb.Append(it.Date.ToString("yyyy-MM-dd"));
+                if (it.EndDate > it.Date) sb.Append(" 至 " + it.EndDate.ToString("yyyy-MM-dd"));
+                sb.Append(" ");
+            }
+            if (it.AdvanceDays > 0) sb.Append("提前" + it.AdvanceDays + "天 ");
+            sb.Append(it.Time != null ? it.Time + " " + it.Text : it.Text);
+            return sb.ToString().Trim();
+        }
+
+        // ---------- 快照状态（feishu-sync-state.txt） ----------
+
+        private const string SnapMark = "# ChinaClock 飞书同步快照（勿手改）";
+
+        public static void SaveSnapshot(List<string> lines, string tableApp)
+        {
+            SaveSnapshotTo(StatePath, lines, tableApp);
+        }
+
+        public static List<string> LoadSnapshot()
+        {
+            return LoadSnapshotFrom(StatePath, Settings.FeishuTableApp);
+        }
+
+        public static void SaveSnapshotTo(string path, List<string> lines, string tableApp)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                List<string> outp = new List<string>();
+                outp.Add(SnapMark);
+                outp.Add("table=" + (tableApp ?? ""));
+                outp.Add("---");
+                foreach (string s in lines) if (s.Length > 0) outp.Add(s);
+                File.WriteAllLines(path, outp.ToArray());
+            }
+            catch { }
+        }
+
+        // tableApp≠快照记录的表 → 作废返回空（换表只增不删，防误删）
+        public static List<string> LoadSnapshotFrom(string path, string tableApp)
+        {
+            try
+            {
+                if (!File.Exists(path)) return new List<string>();
+                string[] raw = File.ReadAllLines(path);
+                if (raw.Length == 0 || !raw[0].StartsWith(SnapMark)) return new List<string>();
+                string table = "";
+                bool body = false;
+                var list = new List<string>();
+                var seen = new HashSet<string>();
+                for (int i = 1; i < raw.Length; i++)
+                {
+                    string t = raw[i].Trim();
+                    if (!body)
+                    {
+                        if (t.StartsWith("table=")) table = t.Substring(6);
+                        else if (t == "---") body = true;
+                        continue;
+                    }
+                    // 日程行不可能是 "table=" 或 "---"（ParseLine 不认），头部字段不会串进正文
+                    if (t.Length > 0 && seen.Add(t)) list.Add(t);
+                }
+                if (table.Length > 0 && table != tableApp) return new List<string>();
+                return list;
+            }
+            catch { return new List<string>(); }
+        }
+
+        public static void DeleteSnapshot()
+        {
+            try { if (File.Exists(StatePath)) File.Delete(StatePath); } catch { }
+        }
+    }
+
+    // 飞书同步设置/向导（设置窗「飞书同步…」进入）。三步：建应用 → 填凭据 → 开同步。
+    // 操作即时生效（无保存按钮），App Secret 经 DPAPI 加密存入 settings.ini
+    internal sealed class FeishuSyncForm : Form
+    {
+        private TextBox _tbAppId, _tbSecret;
+        private Label _lblStatus, _lblLast;
+        private CheckBox _cbEnable;
+        private ComboBox _cboPoll;
+        private bool _loading; // LoadFromSettings 期间抑制事件
+        private static readonly int[] PollOptions = { 1, 2, 5, 10 };
+
+        public FeishuSyncForm()
+        {
+            Text = "飞书同步 · 日程多端互通";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            TopMost = true; // 模态只锁设置窗，挡不住其他程序窗口：置顶保证不被覆盖、随时可点
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(504, 644);
+            PanelPalette P = PanelPalette.Load();
+            BackColor = P.Back;
+            ForeColor = P.Text; // GroupBox 标题与未显式设色的 Label 跟随主题
+            Font = new Font("Microsoft YaHei UI", 9F);
+
+            // ---- 第 1 步 · 创建应用 / 机器人 / 权限 ----
+            GroupBox g1 = new GroupBox();
+            g1.Text = "第 1 步 · 创建应用 / 添加机器人 / 开通权限（约 2 分钟）";
+            g1.Location = new Point(12, 10);
+            g1.Size = new Size(480, 230);
+            Label gl0 = new Label();
+            gl0.Text = "数据只写入你自己的飞书云文档，不经过任何第三方服务器；Secret 加密保存在本机。";
+            gl0.Location = new Point(16, 20); gl0.AutoSize = true; gl0.ForeColor = P.Sub;
+            Label glGuide = new Label();
+            glGuide.Location = new Point(16, 42);
+            glGuide.Size = new Size(452, 140);
+            glGuide.AutoSize = false;
+            glGuide.ForeColor = P.Text;
+            glGuide.Text =
+                "① 开发者后台 →「创建企业自建应用」（名称随意）\r\n" +
+                "     「凭证与基础信息」页可查 App ID / App Secret\r\n" +
+                "② 左侧「添加应用能力」→ 添加「机器人」\r\n" +
+                "③ 左侧「权限管理」→「批量导入/导出权限」\r\n" +
+                "     粘贴复制的 JSON →「下一步，确认新增权限」→「申请开通」\r\n" +
+                "④ 权限显示「待管理员审核」→ admin.feishu.cn → 应用审核 通过\r\n" +
+                "     （个人租户你就是管理员，秒过）\r\n" +
+                "⑤ 无需发布版本；顶部“发布后方可生效”提示可先忽略";
+            RoundButton btnConsole = NewRb(P, "打开开发者后台", 148, 28, false);
+            btnConsole.Location = new Point(16, 190);
+            btnConsole.Click += delegate { try { Process.Start(FeishuApi.ConsoleUrl); } catch (Exception ex) { Status("打开浏览器失败：" + ex.Message); } };
+            RoundButton btnCopyScopes = NewRb(P, "复制权限 JSON", 148, 28, false);
+            btnCopyScopes.Location = new Point(172, 190);
+            btnCopyScopes.Click += delegate
+            {
+                try
+                {
+                    // 与控制台「批量导入/导出权限」对话框的原生格式一致（scopes.tenant 数组）
+                    Clipboard.SetText(
+                        "{\r\n  \"scopes\": {\r\n    \"tenant\": [\r\n      \"" +
+                        FeishuApi.ScopeBitable + "\",\r\n      \"" + FeishuApi.ScopeDrive +
+                        "\"\r\n    ]\r\n  }\r\n}");
+                    Status("已复制权限 JSON → 权限管理 →「批量导入/导出权限」→ 粘贴 →「下一步，确认新增权限」");
+                }
+                catch (Exception ex) { Status("复制失败：" + ex.Message); }
+            };
+            RoundButton btnAppPage = NewRb(P, "打开应用设置页", 148, 28, false);
+            btnAppPage.Location = new Point(328, 190);
+            btnAppPage.Click += delegate
+            {
+                string id = _tbAppId.Text.Trim();
+                if (id.Length == 0) { Status("先填写 App ID，可直达该应用的设置页"); return; }
+                try { Process.Start("https://open.feishu.cn/app/" + id); }
+                catch (Exception ex) { Status("打开浏览器失败：" + ex.Message); }
+            };
+            g1.Controls.AddRange(new Control[] { gl0, glGuide, btnConsole, btnCopyScopes, btnAppPage });
+            Controls.Add(g1);
+
+            // ---- 第 2 步 · 凭据与连接 ----
+            GroupBox g2 = new GroupBox();
+            g2.Text = "第 2 步 · 填入凭据并连接";
+            g2.Location = new Point(12, 248);
+            g2.Size = new Size(480, 216);
+            Label lId = new Label();
+            lId.Text = "App ID"; lId.Location = new Point(16, 30); lId.AutoSize = true;
+            _tbAppId = new TextBox();
+            _tbAppId.Location = new Point(90, 26); _tbAppId.Size = new Size(376, 24);
+            _tbAppId.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.White;
+            _tbAppId.ForeColor = P.Text;
+            _tbAppId.BorderStyle = BorderStyle.FixedSingle;
+            Label lSec = new Label();
+            lSec.Text = "App Secret"; lSec.Location = new Point(16, 62); lSec.AutoSize = true;
+            _tbSecret = new TextBox();
+            _tbSecret.Location = new Point(90, 58); _tbSecret.Size = new Size(376, 24);
+            _tbSecret.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.White;
+            _tbSecret.ForeColor = P.Text;
+            _tbSecret.BorderStyle = BorderStyle.FixedSingle;
+            _tbSecret.PasswordChar = '●';
+            Label lHint = new Label();
+            lHint.Text = "Secret 留空 = 沿用已保存的凭据（加密存储、不回显）";
+            lHint.Location = new Point(90, 86); lHint.AutoSize = true; lHint.ForeColor = P.Sub;
+            RoundButton btnConnect = NewRb(P, "连接并自动建表", 160, 30, true);
+            btnConnect.Location = new Point(16, 114);
+            btnConnect.Click += delegate
+            {
+                string appId = _tbAppId.Text.Trim();
+                string secret = _tbSecret.Text;
+                if (appId.Length == 0) { Status("请填写 App ID（开发者后台 → 凭证与基础信息）"); return; }
+                if (secret.Length == 0 && Settings.FeishuSecretEnc.Length == 0) { Status("请填写 App Secret"); return; }
+                btnConnect.Enabled = false;
+                Status("正在连接…（鉴权 → 建表 → 字段 → 首次上传）");
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string msg = FeishuSync.Connect(appId, secret);
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            btnConnect.Enabled = true;
+                            Status(msg);
+                            LoadFromSettings();
+                        });
+                    }
+                    catch { }
+                });
+            };
+            RoundButton btnDisconnect = NewRb(P, "断开并清除凭据", 160, 30, false);
+            btnDisconnect.Location = new Point(186, 114);
+            btnDisconnect.Click += delegate
+            {
+                if (MessageBox.Show("断开飞书同步并清除已保存的凭据？\n本地日程文件不受影响；云端表格保留（重新填入凭据可复用）。",
+                    "中国时间", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                Settings.FeishuEnabled = false;
+                Settings.FeishuAppId = "";
+                Settings.FeishuSecretEnc = "";
+                Settings.FeishuTableApp = "";
+                Settings.FeishuTableId = "";
+                Settings.FeishuDocUrl = "";
+                Settings.FeishuLastSync = "";
+                Settings.Save();
+                FeishuSync.DeleteSnapshot();
+                LoadFromSettings();
+                Status("已断开。云端表格仍保留，随时可重新连接。");
+            };
+            _lblStatus = new Label();
+            _lblStatus.Location = new Point(16, 152);
+            _lblStatus.Size = new Size(452, 52);
+            _lblStatus.AutoSize = false;
+            _lblStatus.ForeColor = P.Sub;
+            g2.Controls.AddRange(new Control[] { lId, _tbAppId, lSec, _tbSecret, lHint, btnConnect, btnDisconnect, _lblStatus });
+            Controls.Add(g2);
+
+            // ---- 第 3 步 · 同步 ----
+            GroupBox g3 = new GroupBox();
+            g3.Text = "第 3 步 · 同步";
+            g3.Location = new Point(12, 472);
+            g3.Size = new Size(480, 124);
+            _cbEnable = new CheckBox();
+            _cbEnable.Text = "启用同步（日程与手机/其他电脑自动互通）";
+            _cbEnable.Location = new Point(16, 26); _cbEnable.AutoSize = true;
+            _cbEnable.CheckedChanged += delegate
+            {
+                if (_loading) return;
+                if (_cbEnable.Checked && (Settings.FeishuTableApp.Length == 0 || Settings.FeishuSecretEnc.Length == 0))
+                {
+                    Status("请先完成第 1、2 步连接");
+                    _loading = true; _cbEnable.Checked = false; _loading = false;
+                    return;
+                }
+                Settings.FeishuEnabled = _cbEnable.Checked;
+                Settings.Save();
+            };
+            Label lPoll = new Label();
+            lPoll.Text = "轮询间隔"; lPoll.Location = new Point(16, 58); lPoll.AutoSize = true;
+            _cboPoll = new ComboBox();
+            _cboPoll.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cboPoll.Location = new Point(90, 54); _cboPoll.Size = new Size(110, 24);
+            _cboPoll.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.White;
+            _cboPoll.ForeColor = P.Text;
+            foreach (int m in PollOptions) _cboPoll.Items.Add(m + " 分钟");
+            _cboPoll.SelectedIndexChanged += delegate
+            {
+                if (_loading) return;
+                if (_cboPoll.SelectedIndex >= 0) { Settings.FeishuPollMinutes = PollOptions[_cboPoll.SelectedIndex]; Settings.Save(); }
+            };
+            RoundButton btnSyncNow = NewRb(P, "立即同步", 104, 27, true);
+            btnSyncNow.Location = new Point(216, 52);
+            btnSyncNow.Click += delegate
+            {
+                if (Settings.FeishuTableApp.Length == 0) { Status("尚未连接，请先完成第 2 步"); return; }
+                btnSyncNow.Enabled = false;
+                Status("正在同步…");
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    bool changed, fatal;
+                    string msg = FeishuSync.SyncOnce(out changed, out fatal);
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            btnSyncNow.Enabled = true;
+                            Status((fatal ? "同步失败：" : "") + msg);
+                            LoadFromSettings();
+                            if (changed && FeishuSync.ApplyUi != null) { try { FeishuSync.ApplyUi(); } catch { } }
+                        });
+                    }
+                    catch { }
+                });
+            };
+            RoundButton btnOpenDoc = NewRb(P, "打开同步表格", 124, 27, false);
+            btnOpenDoc.Location = new Point(328, 52);
+            btnOpenDoc.Click += delegate
+            {
+                if (Settings.FeishuDocUrl.Length == 0) { Status("尚未连接或未获取到表格链接"); return; }
+                try { Process.Start(Settings.FeishuDocUrl); }
+                catch (Exception ex) { Status("打开失败：" + ex.Message); }
+            };
+            _lblLast = new Label();
+            _lblLast.Location = new Point(16, 90); _lblLast.AutoSize = true;
+            g3.Controls.AddRange(new Control[] { _cbEnable, lPoll, _cboPoll, btnSyncNow, btnOpenDoc, _lblLast });
+            Controls.Add(g3);
+
+            // 关闭走系统标题栏 × 或 Esc，不再放冗余按钮
+
+            LoadFromSettings();
+        }
+
+        // 主题化圆角按钮（primary=强调色主按钮，其余中性描边）
+        private static RoundButton NewRb(PanelPalette P, string text, int w, int h, bool primary)
+        {
+            RoundButton b = new RoundButton();
+            b.Text = text;
+            b.Size = new Size(w, h);
+            b.Primary = primary;
+            b.Accent = P.Accent;
+            if (primary) b.TextC = Color.White;
+            else { b.TextC = P.Text; b.NeutralBg = P.BtnBg; b.NeutralBorder = P.Border; }
+            return b;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void LoadFromSettings()
+        {
+            _loading = true;
+            _tbAppId.Text = Settings.FeishuAppId;
+            _tbSecret.Text = "";
+            _cbEnable.Checked = Settings.FeishuEnabled;
+            int idx = Array.IndexOf(PollOptions, Settings.FeishuPollMinutes);
+            _cboPoll.SelectedIndex = idx >= 0 ? idx : 1;
+            _lblLast.Text = Settings.FeishuLastSync.Length > 0 ? "上次同步：" + Settings.FeishuLastSync + "（手机端在飞书表格里直接改即可互通）" : "尚未同步";
+            _loading = false;
+        }
+
+        private void Status(string s)
+        {
+            if (_lblStatus != null) _lblStatus.Text = s;
+        }
+    }
+
+    // ============================ 日程管理 / 节假日配置弹窗 ============================
+
+    // U2 结构化编辑：agenda.txt / 节假日覆盖不再让用户手写格式（易错），
+    // 改为弹窗内结构化增删改，保存前显示将写入的规范行；纯文本编辑保留为
+    // 弹窗内的可选入口。写盘沿用 AgendaStore.WriteFile 的规范格式与
+    // CalendarData 覆盖文件格式（ReloadOverrides 即时生效）。
+
+    // 主题化无边框弹窗骨架：圆角、标题栏、×、Esc、拖动（日程/节假日弹窗共用）
+    internal abstract class ThemedDialog : Form
+    {
+        protected readonly PanelPalette P;
+        protected float _s;
+        private Rectangle _closeRect;
+        private bool _closeHot;
+        protected Font _fTitle, _fText, _fSub, _fBtn, _fClose;
+        private readonly List<Font> _fonts = new List<Font>();
+
+        [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        protected ThemedDialog(string title, int w, int h)
+        {
+            P = PanelPalette.Load();
+            Text = title;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            TopMost = true; // 模态只锁设置窗：置顶避免被其他窗口覆盖后找不到
+            DoubleBuffered = true;
+            AutoScaleMode = AutoScaleMode.None;
+            _s = 1f;
+            try { using (Graphics g = CreateGraphics()) _s = g.DpiX / 96f; } catch { }
+            int ww = Scale(w), hh = Scale(h);
+            ClientSize = new Size(ww, hh);
+            BackColor = P.Back;
+            _fTitle = RegFont(new Font("Microsoft YaHei UI", 11F, FontStyle.Bold));
+            _fText = RegFont(new Font("Microsoft YaHei UI", 9F));
+            _fSub = RegFont(new Font("Microsoft YaHei UI", 8.25F));
+            _fBtn = RegFont(new Font("Microsoft YaHei UI", 9F));
+            _fClose = RegFont(new Font("Segoe UI", 12F));
+            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ww, hh), Scale(10)))
+                Region = new Region(p);
+            _closeRect = new Rectangle(ww - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
+        }
+
+        protected int Scale(int v) { return (int)Math.Round(v * _s); }
+        protected Font RegFont(Font f) { _fonts.Add(f); return f; }
+
+        // 底部按钮（与设置窗一致的中性/主按钮）
+        protected RoundButton NewBtn(string text, int w, bool primary)
+        {
+            RoundButton b = new RoundButton();
+            b.Text = text;
+            b.Size = new Size(Scale(w), Scale(30));
+            b.Font = _fBtn;
+            b.Primary = primary;
+            b.Accent = P.Accent;
+            if (primary) b.TextC = Color.White;
+            else { b.TextC = P.Text; b.NeutralBg = P.BtnBg; b.NeutralBorder = P.Border; }
+            return b;
+        }
+
+        // 圆角小徽章（类型/休班标签）
+        protected void DrawChip(Graphics g, Rectangle r, string text, Color bg, Color fg)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, UiDraw.RoundedPath(r, r.Height / 2));
+            TextRenderer.DrawText(g, text, _fSub, r, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        // yyyy-MM-dd 日期选择器（杜绝手写日期格式出错）
+        protected DateTimePicker MakeDate(DateTime val)
+        {
+            DateTimePicker d = new DateTimePicker();
+            d.Format = DateTimePickerFormat.Custom;
+            d.CustomFormat = "yyyy-MM-dd";
+            d.Value = val;
+            d.Font = _fText;
+            d.Size = new Size(Scale(118), Scale(24));
+            return d;
+        }
+
+        // 文本框外包圆角描边容器（设置窗同款视觉）
+        protected Panel NewTextWrap(TextBox tb, int w, int h)
+        {
+            Panel box = new Panel();
+            box.Size = new Size(w, h);
+            Color bg = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
+            Color bd = P.Dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(216, 216, 216);
+            box.Paint += delegate(object s, PaintEventArgs e2)
+            {
+                Graphics g = e2.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle rb = new Rectangle(0, 0, box.Width - 1, box.Height - 1);
+                using (GraphicsPath p = UiDraw.RoundedPath(rb, 6))
+                {
+                    using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
+                    using (Pen pen = new Pen(bd)) g.DrawPath(pen, p);
+                }
+            };
+            tb.BorderStyle = BorderStyle.None;
+            tb.Font = _fText;
+            tb.BackColor = bg;
+            tb.ForeColor = P.Text;
+            tb.Location = new Point(Scale(10), (h - tb.Height) / 2);
+            box.Controls.Add(tb);
+            return box;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), Scale(10)))
+            using (Pen pen = new Pen(P.Border))
+                g.DrawPath(pen, p);
+            TextRenderer.DrawText(g, Text, _fTitle, new Rectangle(Scale(16), 0, ClientSize.Width - Scale(64), Scale(48)), P.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (_closeHot)
+                using (SolidBrush b = new SolidBrush(P.Hover))
+                    g.FillPath(b, UiDraw.RoundedPath(_closeRect, Scale(6)));
+            TextRenderer.DrawText(g, "×", _fClose, _closeRect, _closeHot ? P.Text : P.Sub,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool hot = _closeRect.Contains(e.Location);
+            if (hot != _closeHot) { _closeHot = hot; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_closeHot) { _closeHot = false; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (_closeRect.Contains(e.Location)) { Close(); return; }
+            if (e.Y < Scale(48))
+            {
+                // 标题栏拖动（无边框窗）
+                ReleaseCapture();
+                SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            foreach (Font f in _fonts) f.Dispose();
+            _fonts.Clear();
+            base.OnFormClosed(e);
+        }
+    }
+
+    // 日程管理：全量条目列表（徽章=类型/日期/提前提醒），选中后 编辑/删除；
+    // 保存即时写盘（AgendaStore 规范格式）并推送飞书
+    internal sealed class AgendaManagerForm : ThemedDialog
+    {
+        private Panel _list;
+        private List<AgendaItem> _items;     // 工作副本（全量条目）
+        private List<string> _extra;         // 无法解析的历史行（保存时附回文件末尾，防丢）
+        private ContextMenuStrip _rowMenu;   // 条目右键菜单（编辑/删除）
+        private int _sel = -1;
+
+        public AgendaManagerForm()
+            : base("日程管理", 480, 560)
+        {
+            _items = AgendaStore.AllItems();
+            _extra = LoadExtra();
+            _rowMenu = new ContextMenuStrip();
+            ToolStripMenuItem miE = new ToolStripMenuItem("编辑…");
+            miE.Font = new Font("Microsoft YaHei UI", 9F);
+            miE.Click += delegate { DoEdit(); };
+            ToolStripMenuItem miD = new ToolStripMenuItem("删除");
+            miD.Font = new Font("Microsoft YaHei UI", 9F);
+            miD.Click += delegate { DoDelete(); };
+            _rowMenu.Items.Add(miE);
+            _rowMenu.Items.Add(miD);
+            RebuildList();
+            BuildBottom();
+        }
+
+        // 注释/空行之外、解析失败的行（手写错行等），保存时原样附回，宁多勿丢
+        private static List<string> LoadExtra()
+        {
+            var extra = new List<string>();
+            try
+            {
+                AgendaStore.EnsureFile();
+                foreach (string raw in File.ReadAllLines(AgendaStore.FilePath))
+                {
+                    string t = raw.Trim();
+                    if (t.Length == 0 || t.StartsWith("#")) continue;
+                    if (AgendaStore.ParseLine(t) == null) extra.Add(t);
+                }
+            }
+            catch { }
+            return extra;
+        }
+
+        private void RebuildList()
+        {
+            if (_list != null) { Controls.Remove(_list); _list.Dispose(); }
+            _list = new DbPanel();
+            _list.Location = new Point(Scale(12), Scale(52));
+            _list.Size = new Size(ClientSize.Width - Scale(24), ClientSize.Height - Scale(52) - Scale(58));
+            _list.AutoScroll = true;
+            _list.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
+            Controls.Add(_list);
+            _list.BringToFront();
+            Color rowBg = _list.BackColor;
+            Color rowLine = P.Dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(224, 224, 224);
+            for (int i = 0; i < _items.Count; i++)
+            {
+                AgendaItem it = _items[i];
+                Panel row = new DbPanel();
+                row.Size = new Size(_list.ClientSize.Width - Scale(24), Scale(46));
+                row.Location = new Point(Scale(10), Scale(8) + i * Scale(50));
+                row.BackColor = rowBg;
+                row.Cursor = Cursors.Hand;
+                int idx = i;
+                row.Paint += delegate(object s2, PaintEventArgs e2)
+                {
+                    Graphics g = e2.Graphics;
+                    if (idx == _sel) // 选中态绘制时动态读取，选中只 Invalidate 不重建列表（双击才有效）
+                        using (SolidBrush b = new SolidBrush(P.SelBg))
+                            g.FillPath(b, UiDraw.RoundedPath(new Rectangle(0, 0, row.Width - 1, row.Height - 1), Scale(6)));
+                    using (Pen pen = new Pen(rowLine))
+                        g.DrawLine(pen, Scale(8), row.Height - 1, row.Width - Scale(8), row.Height - 1);
+                    PaintRow(g, it);
+                };
+                row.Click += delegate { if (_sel != idx) { _sel = idx; _list.Invalidate(); } };
+                row.DoubleClick += delegate { DoEdit(); };
+                row.MouseClick += delegate(object s3, MouseEventArgs me)
+                {
+                    if (me.Button != MouseButtons.Right) return;
+                    _sel = idx; // 右键即选中，菜单对准该条目
+                    _list.Invalidate();
+                    _rowMenu.Show(this, PointToClient(Cursor.Position));
+                };
+                _list.Controls.Add(row);
+            }
+            if (_items.Count == 0)
+            {
+                Label empty = new Label();
+                empty.Text = "暂无日程，点下方「添加…」新建";
+                empty.Font = _fSub;
+                empty.ForeColor = P.Sub;
+                empty.BackColor = rowBg;
+                empty.AutoSize = true;
+                empty.Location = new Point(Scale(16), Scale(16));
+                _list.Controls.Add(empty);
+            }
+            Label tail = new Label();
+            tail.Size = new Size(1, Scale(12));
+            tail.Location = new Point(0, Scale(8) + _items.Count * Scale(50));
+            _list.Controls.Add(tail);
+        }
+
+        // 行内容：徽章（类型）+ 日期区间（+提前 N 天）｜内容（可带 HH:mm）
+        private void PaintRow(Graphics g, AgendaItem it)
+        {
+            string chip = ChipText(it);
+            Color baseC = ChipColor(it);
+            Color chipBg = PanelPalette.Blend(_list.BackColor, baseC, P.Dark ? 0.35f : 0.18f);
+            int cw = TextRenderer.MeasureText(chip, _fSub).Width + Scale(16);
+            DrawChip(g, new Rectangle(Scale(8), Scale(6), cw, Scale(18)), chip, chipBg, baseC);
+            string meta = DateText(it) + (it.AdvanceDays > 0 ? "　提前 " + it.AdvanceDays + " 天" : "");
+            Rectangle rMeta = new Rectangle(Scale(8) + cw + Scale(8), 0, rowWidth() - cw - Scale(16), Scale(30));
+            TextRenderer.DrawText(g, meta, _fText, rMeta, P.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            string body = (it.Time != null ? it.Time + "　" : "") + it.Text;
+            Rectangle rBody = new Rectangle(Scale(8), Scale(27), rowWidth() - Scale(16), Scale(16));
+            TextRenderer.DrawText(g, body, _fText, rBody, P.Sub,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        private int rowWidth() { return _list.ClientSize.Width - Scale(24); }
+
+        private static string ChipText(AgendaItem it)
+        {
+            if (it.Countdown) return "倒数";
+            if (it.LunarMonth > 0) return "农历";
+            if (it.SolarMonth > 0) return "每年";
+            return it.EndDate > it.Date ? "跨天" : "日程";
+        }
+
+        private Color ChipColor(AgendaItem it)
+        {
+            if (it.Countdown) return P.Accent;
+            if (it.LunarMonth > 0) return P.Red;
+            if (it.SolarMonth > 0) return P.Good;
+            return P.Blue;
+        }
+
+        private static string DateText(AgendaItem it)
+        {
+            if (it.Countdown) return it.Date.ToString("yyyy-MM-dd");
+            if (it.LunarMonth > 0) return "农历 " + it.LunarMonth.ToString("00") + "-" + it.LunarDay.ToString("00");
+            if (it.SolarMonth > 0) return "每年 " + it.SolarMonth.ToString("00") + "-" + it.SolarDay.ToString("00");
+            if (it.EndDate > it.Date) return it.Date.ToString("yyyy-MM-dd") + " ~ " + it.EndDate.ToString("yyyy-MM-dd");
+            return it.Date.ToString("yyyy-MM-dd");
+        }
+
+        private void BuildBottom()
+        {
+            int by = ClientSize.Height - Scale(44);
+            RoundButton add = NewBtn("添加…", 84, false);
+            add.Location = new Point(Scale(12), by);
+            add.Click += delegate
+            {
+                AgendaEditForm f = new AgendaEditForm(null);
+                if (f.ShowDialog(this) == DialogResult.OK && f.Result != null)
+                {
+                    _items.Add(f.Result);
+                    Persist();
+                }
+            };
+            Controls.Add(add);
+
+            RoundButton edit = NewBtn("编辑…", 84, false);
+            edit.Location = new Point(Scale(104), by);
+            edit.Click += delegate { DoEdit(); };
+            Controls.Add(edit);
+
+            RoundButton del = NewBtn("删除", 72, false);
+            del.Location = new Point(Scale(196), by);
+            del.Click += delegate { DoDelete(); };
+            Controls.Add(del);
+
+            RoundButton txt = NewBtn("文本编辑…", 96, false);
+            txt.Location = new Point(Scale(276), by);
+            txt.Click += delegate
+            {
+                AgendaStore.EnsureFile();
+                try
+                {
+                    Process.Start("notepad.exe", AgendaStore.FilePath);
+                    Close(); // 文本改动不在本窗跟踪，关闭后重新打开即见最新
+                }
+                catch (Exception ex) { MessageBox.Show("打开文本失败：" + ex.Message, "日程管理"); }
+            };
+            Controls.Add(txt);
+            // 关闭走右上角 × 或 Esc，不再放冗余按钮
+        }
+
+        private void DoEdit()
+        {
+            if (_sel < 0 || _sel >= _items.Count) { MessageBox.Show("先在列表中选中一条日程（双击可直接编辑）。", "日程管理"); return; }
+            AgendaEditForm f = new AgendaEditForm(_items[_sel]);
+            if (f.ShowDialog(this) == DialogResult.OK && f.Result != null)
+            {
+                _items[_sel] = f.Result;
+                Persist();
+            }
+        }
+
+        private void DoDelete()
+        {
+            if (_sel < 0 || _sel >= _items.Count) { MessageBox.Show("先在列表中选中一条日程。", "日程管理"); return; }
+            if (MessageBox.Show("删除选中的日程「" + _items[_sel].Text + "」？", "日程管理",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            _items.RemoveAt(_sel);
+            _sel = -1;
+            Persist();
+        }
+
+        // 写盘 + 推送飞书；解析失败的历史行原样附回文件末尾
+        private void Persist()
+        {
+            AgendaStore.SaveItems(_items);
+            if (_extra != null && _extra.Count > 0)
+            {
+                try { File.AppendAllLines(AgendaStore.FilePath, _extra); } catch { }
+                _extra.Clear();
+            }
+            FeishuSync.PushSoon();
+            RebuildList();
+        }
+    }
+
+    // 单条日程编辑（日程管理弹窗调起）：结构化字段 + 保存行预览，杜绝手写格式出错
+    internal sealed class AgendaEditForm : ThemedDialog
+    {
+        private static readonly string[] KindNames = { "一次性日程", "跨天日程", "每年公历", "每年农历", "倒数日" };
+
+        private ComboBox _cboKind;
+        private DateTimePicker _d1, _d2;
+        private NumericUpDown _nudSM, _nudSD, _nudLM, _nudLD, _nudAdv;
+        private CheckBox _cbTime;
+        private DateTimePicker _dTime;
+        private TextBox _tbText;
+        private Label _lblD1, _lblD2, _preview;
+        private Panel _dyn;
+        public AgendaItem Result;    // 保存成功时的条目
+
+        public AgendaEditForm(AgendaItem src)
+            : base(src == null ? "添加日程" : "编辑日程", 420, 390)
+        {
+            int padL = Scale(20), padR = Scale(20);
+            int y = Scale(54);
+
+            // 类型
+            Label l1 = FieldLabel(padL, y, "类型");
+            _cboKind = new ComboBox();
+            _cboKind.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cboKind.Font = _fText;
+            _cboKind.Size = new Size(Scale(160), Scale(24));
+            _cboKind.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(3));
+            foreach (string s in KindNames) _cboKind.Items.Add(s);
+            _cboKind.SelectedIndexChanged += delegate { SyncKind(); UpdatePreview(); };
+            Controls.Add(_cboKind);
+            y += Scale(40);
+
+            // 提前提醒（N 天前弹提醒，0=不提前；对 一次性/跨天/每年公历/倒数 生效）
+            Label lAdv = FieldLabel(padL, y, "提前提醒");
+            _nudAdv = new NumericUpDown();
+            _nudAdv.Minimum = 0;
+            _nudAdv.Maximum = 99;
+            _nudAdv.Font = _fText;
+            _nudAdv.Size = new Size(Scale(56), Scale(24));
+            _nudAdv.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(4));
+            _nudAdv.Value = src != null && src.AdvanceDays > 0 ? src.AdvanceDays : 0;
+            _nudAdv.ValueChanged += delegate { UpdatePreview(); };
+            Controls.Add(_nudAdv);
+            Label lAdv2 = new Label();
+            lAdv2.Text = "天（0 = 不提前）";
+            lAdv2.Font = _fSub;
+            lAdv2.ForeColor = P.Sub;
+            lAdv2.BackColor = P.Back;
+            lAdv2.AutoSize = true;
+            lAdv2.Location = new Point(ClientSize.Width - padR - Scale(160) + Scale(64), y + Scale(2));
+            Controls.Add(lAdv2);
+            y += Scale(40);
+
+            // 日期 / 月日 动态区（随类型切换显隐与文案）
+            _dyn = new DbPanel();
+            _dyn.Size = new Size(ClientSize.Width - padL - padR, Scale(34));
+            _dyn.Location = new Point(padL, y);
+            _dyn.BackColor = P.Back;
+            Controls.Add(_dyn);
+            _lblD1 = new Label();
+            _lblD1.Font = _fText;
+            _lblD1.ForeColor = P.Text;
+            _lblD1.BackColor = P.Back;
+            _lblD1.AutoSize = true;
+            _lblD1.Location = new Point(0, Scale(7));
+            _dyn.Controls.Add(_lblD1);
+            _d1 = MakeDate(SrcDate(src));
+            _d1.Location = new Point(Scale(96), Scale(3));
+            _d1.ValueChanged += delegate { UpdatePreview(); };
+            _dyn.Controls.Add(_d1);
+            _lblD2 = new Label();
+            _lblD2.Text = "结束";
+            _lblD2.Font = _fText;
+            _lblD2.ForeColor = P.Text;
+            _lblD2.BackColor = P.Back;
+            _lblD2.AutoSize = true;
+            _lblD2.Location = new Point(Scale(226), Scale(7));
+            _dyn.Controls.Add(_lblD2);
+            _d2 = MakeDate(src != null && src.EndDate > src.Date ? src.EndDate : DateTime.Today.AddDays(1));
+            _d2.Location = new Point(Scale(266), Scale(3));
+            _d2.Size = new Size(Scale(114), Scale(24));
+            _d2.ValueChanged += delegate { UpdatePreview(); };
+            _dyn.Controls.Add(_d2);
+            _nudSM = MakeNud(1, 12, src != null && src.SolarMonth > 0 ? src.SolarMonth : 1, Scale(96), delegate { UpdatePreview(); });
+            _dyn.Controls.Add(_nudSM);
+            _nudSD = MakeNud(1, 31, src != null && src.SolarDay > 0 ? src.SolarDay : 1, Scale(160), delegate { UpdatePreview(); });
+            _dyn.Controls.Add(_nudSD);
+            _nudLM = MakeNud(1, 12, src != null && src.LunarMonth > 0 ? src.LunarMonth : 1, Scale(96), delegate { UpdatePreview(); });
+            _dyn.Controls.Add(_nudLM);
+            _nudLD = MakeNud(1, 30, src != null && src.LunarDay > 0 ? src.LunarDay : 1, Scale(160), delegate { UpdatePreview(); });
+            _dyn.Controls.Add(_nudLD);
+            y += Scale(40);
+
+            // 时间（勾选「定时提醒」后用选择器挑时:分，避免手写格式出错）
+            Label lt = FieldLabel(padL, y, "时间");
+            _cbTime = new CheckBox();
+            _cbTime.Text = "定时提醒";
+            _cbTime.Font = _fText;
+            _cbTime.ForeColor = P.Text;
+            _cbTime.BackColor = P.Back;
+            _cbTime.AutoSize = true;
+            _cbTime.Location = new Point(ClientSize.Width - padR - Scale(160), y - Scale(2));
+            Controls.Add(_cbTime);
+            _dTime = new DateTimePicker();
+            _dTime.Format = DateTimePickerFormat.Custom;
+            _dTime.CustomFormat = "HH:mm";
+            _dTime.ShowUpDown = true;
+            _dTime.Font = _fText;
+            _dTime.Size = new Size(Scale(76), Scale(24));
+            _dTime.Location = new Point(ClientSize.Width - padR - Scale(72), y - Scale(3));
+            _dTime.Enabled = false;
+            _dTime.ValueChanged += delegate { UpdatePreview(); };
+            Controls.Add(_dTime);
+            _cbTime.CheckedChanged += delegate { _dTime.Enabled = _cbTime.Checked; UpdatePreview(); };
+            if (src != null && src.Time != null)
+            {
+                int hh, mm;
+                string[] tt = src.Time.Split(':');
+                if (tt.Length == 2 && int.TryParse(tt[0], out hh) && int.TryParse(tt[1], out mm))
+                {
+                    _dTime.Value = DateTime.Today.AddHours(hh).AddMinutes(mm);
+                    _cbTime.Checked = true; // 触发启用 + 预览
+                }
+            }
+            y += Scale(40);
+
+            // 内容（整行）
+            Label lc = new Label();
+            lc.Text = "内容";
+            lc.Font = _fText;
+            lc.ForeColor = P.Text;
+            lc.BackColor = P.Back;
+            lc.AutoSize = true;
+            lc.Location = new Point(padL, y);
+            Controls.Add(lc);
+            y += Scale(22);
+            _tbText = new TextBox();
+            if (src != null) _tbText.Text = src.Text;
+            Panel box = NewTextWrap(_tbText, ClientSize.Width - padL - padR, Scale(46));
+            box.Location = new Point(padL, y);
+            Controls.Add(box);
+            _tbText.TextChanged += delegate { UpdatePreview(); };
+            y += Scale(56);
+
+            // 保存预览：将写入的规范行（用户无需记格式）
+            _preview = new Label();
+            _preview.Font = _fSub;
+            _preview.ForeColor = P.Blue;
+            _preview.BackColor = P.Back;
+            _preview.AutoSize = false;
+            _preview.Size = new Size(ClientSize.Width - padL - padR, Scale(18));
+            _preview.Location = new Point(padL, y);
+            Controls.Add(_preview);
+
+            // 保存 / 取消
+            RoundButton cancel = NewBtn("取消", 72, false);
+            cancel.Location = new Point(ClientSize.Width - padR - Scale(80), ClientSize.Height - Scale(44));
+            cancel.Click += delegate { Close(); };
+            Controls.Add(cancel);
+            RoundButton ok = NewBtn("保存", 80, true);
+            ok.Location = new Point(ClientSize.Width - padR - Scale(168), ClientSize.Height - Scale(44));
+            ok.Click += delegate { Save(); };
+            Controls.Add(ok);
+
+            _cboKind.SelectedIndex = KindIndexOf(src); // 触发 SyncKind + UpdatePreview
+            UpdatePreview();
+        }
+
+        private Label FieldLabel(int x, int y, string text)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = _fText;
+            l.ForeColor = P.Text;
+            l.BackColor = P.Back;
+            l.AutoSize = true;
+            l.Location = new Point(x, y);
+            Controls.Add(l);
+            return l;
+        }
+
+        private NumericUpDown MakeNud(int min, int max, int val, int x, EventHandler changed)
+        {
+            NumericUpDown n = new NumericUpDown();
+            n.Minimum = min;
+            n.Maximum = max;
+            n.Value = val;
+            n.Font = _fText;
+            n.Size = new Size(Scale(56), Scale(24));
+            n.Location = new Point(x, Scale(3));
+            n.ValueChanged += delegate { changed(this, EventArgs.Empty); };
+            return n;
+        }
+
+        private static DateTime SrcDate(AgendaItem src)
+        {
+            return src != null ? src.Date : DateTime.Today;
+        }
+
+        private static int KindIndexOf(AgendaItem src)
+        {
+            if (src == null) return 0;
+            if (src.Countdown) return 4;
+            if (src.LunarMonth > 0) return 3;
+            if (src.SolarMonth > 0) return 2;
+            return src.EndDate > src.Date ? 1 : 0;
+        }
+
+        private void SyncKind()
+        {
+            if (_dyn == null || _lblD1 == null) return;
+            int k = _cboKind.SelectedIndex;
+            if (k < 0) k = 0;
+            bool multi = k == 1, solar = k == 2, lunar = k == 3;
+            _lblD1.Text = multi ? "开始" : (k == 4 ? "目标日" : (solar || lunar ? "月 / 日" : "日期"));
+            _d1.Visible = !solar && !lunar;
+            _lblD2.Visible = multi;
+            _d2.Visible = multi;
+            _nudSM.Visible = solar;
+            _nudSD.Visible = solar;
+            _nudLM.Visible = lunar;
+            _nudLD.Visible = lunar;
+        }
+
+        // 从当前字段构建条目；不完整/非法时返回 null 并给出错误文案（保存前预览共用）
+        private AgendaItem TryBuild(out string err)
+        {
+            err = null;
+            if (_tbText == null) return null;
+            string text = _tbText.Text.Trim();
+            if (text.Length == 0) { err = "内容不能为空。"; return null; }
+            string time = _cbTime.Checked ? _dTime.Value.ToString("HH:mm") : null;
+            AgendaItem it = new AgendaItem();
+            it.AdvanceDays = (int)_nudAdv.Value;
+            int k = _cboKind.SelectedIndex;
+            if (k < 0) k = 0;
+            if (k == 0)
+            {
+                it.Date = _d1.Value.Date;
+            }
+            else if (k == 1)
+            {
+                it.Date = _d1.Value.Date;
+                it.EndDate = _d2.Value.Date;
+                if (it.EndDate < it.Date) { err = "结束日期早于开始日期。"; return null; }
+            }
+            else if (k == 2)
+            {
+                it.SolarMonth = (int)_nudSM.Value;
+                it.SolarDay = (int)_nudSD.Value;
+            }
+            else if (k == 3)
+            {
+                it.LunarMonth = (int)_nudLM.Value;
+                it.LunarDay = (int)_nudLD.Value;
+            }
+            else
+            {
+                it.Countdown = true;
+                it.Date = _d1.Value.Date;
+            }
+            it.Time = time;
+            it.Text = text;
+            return it;
+        }
+
+        private void UpdatePreview()
+        {
+            if (_preview == null) return;
+            string err;
+            AgendaItem it = TryBuild(out err);
+            _preview.Text = it != null ? "保存后将写入：" + AgendaStore.BuildLine(it) : err;
+        }
+
+        private void Save()
+        {
+            string err;
+            AgendaItem it = TryBuild(out err);
+            if (it == null) { MessageBox.Show(err, Text); return; }
+            Result = it;
+            DialogResult = DialogResult.OK;
+        }
+    }
+
+    // 节假日配置条目（月历点选式编辑，展开为单日；写入时按日期排序）
+    internal class HolidayOverrideEntry
+    {
+        public bool Work;       // true=班 false=休
+        public DateTime Start, End;
+    }
+
+    // 节假日配置：月历点选式编辑——顶部选画笔（休/班/清除），点日历格即标记、同标再点取消；
+    // 下方为只读汇总（连续同标合并显示）。写盘沿用 OverrideFilePath 规范格式（逐日一行），
+    // ReloadOverrides 即时生效
+    internal sealed class HolidayOverrideForm : ThemedDialog
+    {
+        private static readonly string Header =
+            "# 节假日自定义配置（每年国务院公布调休安排后，在此补充即可）\r\n" +
+            "# 内置规则已自动标注法定假日（元旦/春节/清明/五一/端午/中秋/国庆），无需在此重复。\r\n" +
+            "# 格式：每行一条，以 休 或 班 开头，后跟日期，可带结束日期表示范围：\r\n" +
+            "#   休 2026-10-01 2026-10-08\r\n" +
+            "#   班 2026-09-27\r\n";
+
+        private Panel _top;             // ‹ 年月 › + 画笔 chips（自绘）
+        private Panel _cal;             // 月历编辑区（自绘）
+        private Panel _list;            // 只读汇总（连续同标合并显示）
+        private List<HolidayOverrideEntry> _items = new List<HolidayOverrideEntry>();
+        private List<string> _extra = new List<string>();   // 无法解析的历史行（保存时附回末尾）
+        private DateTime _viewMonth;    // 月历当前月（该月 1 号）
+        private int _brush;             // 画笔：0=标休 1=标班 2=清除
+        private int _hotCell = -1;      // 月历悬停格（0..41，-1 无）
+        private int _hotTool = -1;      // 顶栏悬停：0..2=画笔 3=‹ 4=›
+
+        private static readonly string[] WeekNames = { "一", "二", "三", "四", "五", "六", "日" };
+
+        public HolidayOverrideForm()
+            : base("节假日配置", 560, 640)
+        {
+            _viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+            LoadFile();
+            BuildForm();
+            RebuildList();
+        }
+
+        private void LoadFile()
+        {
+            try
+            {
+                CalendarData.EnsureOverrideFile();
+                foreach (string raw in File.ReadAllLines(CalendarData.OverrideFilePath))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    HolidayOverrideEntry en = ParseEntry(line);
+                    if (en != null)
+                    {
+                        // 区间展开为逐日（点选编辑的最小粒度是「天」；写盘时逐日一行）
+                        for (DateTime d = en.Start; d <= en.End; d = d.AddDays(1))
+                            _items.Add(new HolidayOverrideEntry { Work = en.Work, Start = d.Date, End = d.Date });
+                    }
+                    else _extra.Add(line);
+                }
+            }
+            catch { }
+        }
+
+        // 与 CalendarData.LoadOverrides 同规则：休/班 + 起始 [结束]（范围 ≤ 60 天）
+        private static HolidayOverrideEntry ParseEntry(string line)
+        {
+            string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) return null;
+            bool work = parts[0] == "班";
+            bool rest = parts[0] == "休";
+            if (!work && !rest) return null;
+            DateTime start, end;
+            if (!DateTime.TryParse(parts[1], out start)) return null;
+            end = parts.Length >= 3 && DateTime.TryParse(parts[2], out end) ? end : start;
+            if (end < start || (end - start).TotalDays > 60) return null;
+            HolidayOverrideEntry en = new HolidayOverrideEntry();
+            en.Work = work;
+            en.Start = start.Date;
+            en.End = end.Date;
+            return en;
+        }
+
+        private HolidayOverrideEntry EntryAt(DateTime d)
+        {
+            return _items.Find(delegate(HolidayOverrideEntry e) { return e.Start == d.Date; });
+        }
+
+        // ---------- 布局 ----------
+
+        private void BuildForm()
+        {
+            _top = new DbPanel();
+            _top.Location = new Point(Scale(12), Scale(52));
+            _top.Size = new Size(ClientSize.Width - Scale(24), Scale(36));
+            _top.BackColor = P.Back;
+            _top.Cursor = Cursors.Hand;
+            _top.Paint += TopPaint;
+            _top.MouseMove += TopMove;
+            _top.MouseLeave += delegate { if (_hotTool != -1) { _hotTool = -1; _top.Invalidate(); } };
+            _top.MouseClick += TopClick;
+            Controls.Add(_top);
+
+            _cal = new DbPanel();
+            _cal.Location = new Point(Scale(12), Scale(96));
+            _cal.Size = new Size(ClientSize.Width - Scale(24), Scale(300));
+            _cal.BackColor = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
+            _cal.Cursor = Cursors.Hand;
+            _cal.Paint += CalPaint;
+            _cal.MouseMove += CalMove;
+            _cal.MouseLeave += delegate { if (_hotCell != -1) { _hotCell = -1; _cal.Invalidate(); } };
+            _cal.MouseClick += CalClick;
+            Controls.Add(_cal);
+
+            _list = new DbPanel();
+            _list.Location = new Point(Scale(12), Scale(404));
+            _list.Size = new Size(ClientSize.Width - Scale(24), ClientSize.Height - Scale(404) - Scale(48));
+            _list.AutoScroll = true;
+            _list.BackColor = P.Back;
+            Controls.Add(_list);
+
+            int by = ClientSize.Height - Scale(44);
+            RoundButton txt = NewBtn("文本编辑…", 96, false);
+            txt.Location = new Point(Scale(16), by);
+            txt.Click += delegate
+            {
+                CalendarData.EnsureOverrideFile();
+                try
+                {
+                    Process.Start("notepad.exe", CalendarData.OverrideFilePath);
+                    Close(); // 文本改动不在本窗跟踪，关闭后重新打开即见最新
+                }
+                catch (Exception ex) { MessageBox.Show("打开文本失败：" + ex.Message, Text); }
+            };
+            Controls.Add(txt);
+            Label tip = new Label();
+            tip.Text = "选好画笔后在月历上点日期标记，再点一次取消；关闭走右上角 × 或 Esc";
+            tip.Font = _fSub;
+            tip.ForeColor = P.Sub;
+            tip.BackColor = P.Back;
+            tip.AutoSize = true;
+            tip.Location = new Point(Scale(122), by + Scale(8));
+            Controls.Add(tip);
+        }
+
+        // ---------- 顶栏：翻月 + 画笔 ----------
+
+        private Rectangle TopPrev() { return new Rectangle(Scale(8), Scale(2), Scale(32), Scale(32)); }
+        private Rectangle TopNext() { return new Rectangle(Scale(96), Scale(2), Scale(32), Scale(32)); }
+        private Rectangle TopTitle() { return new Rectangle(Scale(44), 0, Scale(120), _top.Height); }
+
+        private Rectangle TopChip(int i)   // 0=休 1=班 2=清除（右侧从右往左排）
+        {
+            int x = _top.Width - Scale(8);
+            x -= Scale(56);
+            if (i == 2) return new Rectangle(x, Scale(4), Scale(56), Scale(28));
+            x -= Scale(6) + Scale(44);
+            if (i == 1) return new Rectangle(x, Scale(4), Scale(44), Scale(28));
+            x -= Scale(6) + Scale(44);
+            return new Rectangle(x, Scale(4), Scale(44), Scale(28));
+        }
+
+        private void TopPaint(object s, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (_hotTool == 3)
+                using (SolidBrush b = new SolidBrush(P.Hover))
+                    g.FillPath(b, UiDraw.RoundedPath(TopPrev(), Scale(6)));
+            if (_hotTool == 4)
+                using (SolidBrush b = new SolidBrush(P.Hover))
+                    g.FillPath(b, UiDraw.RoundedPath(TopNext(), Scale(6)));
+            TextRenderer.DrawText(g, "‹", _fClose, TopPrev(), P.Text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "›", _fClose, TopNext(), P.Text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, _viewMonth.ToString("yyyy年M月"), _fTitle, TopTitle(), P.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            string[] names = { "休", "班", "清除" };
+            for (int i = 0; i < 3; i++)
+            {
+                Rectangle r = TopChip(i);
+                bool sel = _brush == i;
+                Color bg, fg;
+                if (sel)
+                {
+                    bg = i == 0 ? P.RestFg : i == 1 ? P.WorkFg : P.Sub;
+                    fg = Color.White;
+                }
+                else
+                {
+                    bg = _hotTool == i ? PanelPalette.Blend(P.BtnBg, P.Text, 0.12f) : P.BtnBg;
+                    fg = P.Text;
+                }
+                DrawChip(g, r, names[i], bg, fg);
+            }
+        }
+
+        private void TopMove(object s, MouseEventArgs e)
+        {
+            int hot = -1;
+            for (int i = 0; i < 3; i++)
+                if (TopChip(i).Contains(e.Location)) { hot = i; break; }
+            if (hot == -1 && TopPrev().Contains(e.Location)) hot = 3;
+            if (hot == -1 && TopNext().Contains(e.Location)) hot = 4;
+            if (hot != _hotTool) { _hotTool = hot; _top.Invalidate(); }
+        }
+
+        private void TopClick(object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            for (int i = 0; i < 3; i++)
+                if (TopChip(i).Contains(e.Location)) { _brush = i; _top.Invalidate(); return; }
+            if (TopPrev().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(-1); _cal.Invalidate(); return; }
+            if (TopNext().Contains(e.Location)) { _viewMonth = _viewMonth.AddMonths(1); _cal.Invalidate(); return; }
+        }
+
+        // ---------- 月历编辑区 ----------
+
+        private int CalCellW() { return (_cal.Width - Scale(16)) / 7; }
+
+        private Rectangle CalCell(int i)
+        {
+            int col = i % 7, row = i / 7;
+            return new Rectangle(Scale(8) + col * CalCellW(), Scale(22) + row * Scale(46), CalCellW() - Scale(4), Scale(44));
+        }
+
+        private DateTime CellDate(int i)
+        {
+            DateTime first = new DateTime(_viewMonth.Year, _viewMonth.Month, 1);
+            int offset = ((int)first.DayOfWeek + 6) % 7; // 周一=0
+            return first.AddDays(i - offset);
+        }
+
+        private void CalPaint(object s, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int c = 0; c < 7; c++)
+            {
+                Rectangle hr = new Rectangle(Scale(8) + c * CalCellW(), Scale(2), CalCellW() - Scale(4), Scale(16));
+                TextRenderer.DrawText(g, WeekNames[c], _fSub, hr, P.Sub,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+            DateTime today = DateTime.Today;
+            for (int i = 0; i < 42; i++)
+            {
+                Rectangle r = CalCell(i);
+                DateTime d = CellDate(i);
+                if (d.Month != _viewMonth.Month) continue;
+                bool todayCell = d == today;
+                if (i == _hotCell && !todayCell)
+                    using (SolidBrush b = new SolidBrush(P.Hover))
+                        g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
+                if (todayCell)
+                    using (SolidBrush b = new SolidBrush(P.SelBg))
+                        g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
+                Rectangle rNum = new Rectangle(r.X, r.Y + Scale(3), r.Width, Scale(18));
+                bool weekend = i % 7 >= 5;
+                TextRenderer.DrawText(g, d.Day.ToString(), _fText, rNum, weekend ? P.Red : P.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.Top);
+                HolidayOverrideEntry en = EntryAt(d);
+                if (en != null)
+                {
+                    int bw = Scale(34);
+                    DrawChip(g, new Rectangle(r.X + (r.Width - bw) / 2, r.Bottom - Scale(19), bw, Scale(15)),
+                        en.Work ? "班" : "休", en.Work ? P.WorkBg : P.RestBg, en.Work ? P.WorkFg : P.RestFg);
+                }
+                if (todayCell)
+                    using (Pen pen = new Pen(P.Accent))
+                        g.DrawPath(pen, UiDraw.RoundedPath(r, Scale(6)));
+            }
+        }
+
+        private void CalMove(object s, MouseEventArgs e)
+        {
+            int hot = -1;
+            for (int i = 0; i < 42; i++)
+                if (CalCell(i).Contains(e.Location) && CellDate(i).Month == _viewMonth.Month) { hot = i; break; }
+            if (hot != _hotCell) { _hotCell = hot; _cal.Invalidate(); }
+        }
+
+        private void CalClick(object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            for (int i = 0; i < 42; i++)
+                if (CalCell(i).Contains(e.Location))
+                {
+                    DateTime d = CellDate(i);
+                    if (d.Month == _viewMonth.Month) ApplyBrush(d);
+                    return;
+                }
+        }
+
+        // 画笔应用：点格标休/班，同标再点一次取消，「清除」擦除
+        private void ApplyBrush(DateTime d)
+        {
+            HolidayOverrideEntry en = EntryAt(d);
+            if (_brush == 2)
+            {
+                if (en == null) return;
+                _items.Remove(en);
+            }
+            else if (en == null)
+            {
+                _items.Add(new HolidayOverrideEntry { Work = _brush == 1, Start = d, End = d });
+            }
+            else if (en.Work == (_brush == 1))
+            {
+                _items.Remove(en);
+            }
+            else
+            {
+                en.Work = _brush == 1;
+            }
+            Persist();
+        }
+
+        // ---------- 只读汇总（连续同标合并显示） ----------
+
+        private void RebuildList()
+        {
+            if (_list != null) { Controls.Remove(_list); _list.Dispose(); }
+            _list = new DbPanel();
+            _list.Location = new Point(Scale(12), Scale(404));
+            _list.Size = new Size(ClientSize.Width - Scale(24), ClientSize.Height - Scale(404) - Scale(48));
+            _list.AutoScroll = true;
+            _list.BackColor = P.Back;
+            Controls.Add(_list);
+            _list.BringToFront();
+            _items.Sort(delegate(HolidayOverrideEntry a, HolidayOverrideEntry b) { return a.Start.CompareTo(b.Start); });
+            Color rowLine = P.Dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(224, 224, 224);
+            int y = Scale(6);
+            int idx = 0;
+            while (idx < _items.Count)
+            {
+                HolidayOverrideEntry first = _items[idx];
+                DateTime end = first.End;
+                int cnt = 1, j = idx + 1;
+                while (j < _items.Count && _items[j].Work == first.Work && _items[j].Start == end.AddDays(1))
+                {
+                    end = _items[j].End;
+                    cnt++;
+                    j++;
+                }
+                Panel row = new DbPanel();
+                row.Size = new Size(_list.ClientSize.Width - Scale(24), Scale(30));
+                row.Location = new Point(Scale(10), y);
+                row.BackColor = _list.BackColor;
+                HolidayOverrideEntry capFirst = first;
+                DateTime capEnd = end;
+                int capCnt = cnt;
+                row.Paint += delegate(object s2, PaintEventArgs e2)
+                {
+                    Graphics g = e2.Graphics;
+                    DrawChip(g, new Rectangle(Scale(8), Scale(6), Scale(34), Scale(18)),
+                        capFirst.Work ? "班" : "休", capFirst.Work ? P.WorkBg : P.RestBg, capFirst.Work ? P.WorkFg : P.RestFg);
+                    string meta = capFirst.Start.ToString("yyyy-MM-dd")
+                        + (capCnt > 1 ? " ~ " + capEnd.ToString("yyyy-MM-dd") : "")
+                        + "（" + capCnt + " 天）";
+                    TextRenderer.DrawText(g, meta, _fText,
+                        new Rectangle(Scale(8) + Scale(44), 0, row.Width - Scale(16) - Scale(44), row.Height), P.Text,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                };
+                _list.Controls.Add(row);
+                y += Scale(34);
+                idx = j;
+            }
+            if (_items.Count == 0)
+            {
+                Label empty = new Label();
+                empty.Text = "暂无自定义配置——选好画笔后在月历上点选即可标记";
+                empty.Font = _fSub;
+                empty.ForeColor = P.Sub;
+                empty.BackColor = _list.BackColor;
+                empty.AutoSize = true;
+                empty.Location = new Point(Scale(16), Scale(10));
+                _list.Controls.Add(empty);
+            }
+            Label tail = new Label();
+            tail.Size = new Size(1, Scale(10));
+            tail.Location = new Point(0, y);
+            _list.Controls.Add(tail);
+        }
+
+        // 写盘（逐日一行，按日期排序）+ 即时重载日历
+        private void Persist()
+        {
+            try
+            {
+                _items.Sort(delegate(HolidayOverrideEntry a, HolidayOverrideEntry b) { return a.Start.CompareTo(b.Start); });
+                Directory.CreateDirectory(Path.GetDirectoryName(CalendarData.OverrideFilePath));
+                List<string> lines = new List<string>(Header.Split(new[] { "\r\n" }, StringSplitOptions.None));
+                foreach (HolidayOverrideEntry en in _items)
+                    lines.Add((en.Work ? "班 " : "休 ") + en.Start.ToString("yyyy-MM-dd"));
+                if (_extra.Count > 0) lines.AddRange(_extra); // 解析失败的历史行原样保留
+                File.WriteAllLines(CalendarData.OverrideFilePath, lines.ToArray());
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("保存失败：" + ex.Message, Text);
+                return;
+            }
+            CalendarData.ReloadOverrides();
+            RebuildList();
+            if (_cal != null) _cal.Invalidate();
+        }
+    }
+
     // ============================ 设置窗口 ============================
 
-    // C2：时钟格式 / 主时区 / 第二时区 / 周数 / 主题 / 强调色 / 假日数据 / 日程 / 自启
+    // U1 设置窗重构：左侧分类导航 + 右侧行式布局（标题+灰色说明+右控件，参考 Win11 设置/ElevenClock）。
+    // 无边框圆角自绘，跟随 PanelPalette 深浅色主题与强调色；改动即时保存（文本框失焦/回车生效）。
+    // 坐标按 96dpi 设计、经 Scale() 按 DPI 缩放（AutoScaleMode 关闭，避免双重缩放）。
     internal sealed class SettingsForm : Form
     {
         private readonly ClockForm _clock;
+        private PanelPalette P;
+        private float _s;
+        private int _navW, _headH;
+
+        private Font _fHeader, _fNav, _fPage, _fTitle, _fDesc, _fCtl, _fClose;
+        private readonly List<Font> _fonts = new List<Font>(); // 统一在窗体关闭时释放
+
+        private Panel _nav, _content;
+        private int _page;                 // 当前导航页：0 外观 1 时钟 2 提醒与交互 3 假日与日程 4 数据与备份
+        private int _navHot = -1;
+        private bool _closeHot;
+        private Rectangle _closeRect;
+
+        private bool _building;            // 构建页面期间抑制即时保存事件
+        private bool _textDirty;           // 文本框有未提交编辑（失焦/回车/关窗时兜底提交）
+        private int _rowY;                 // 构建当前页时的行游标
+
+        // 当前页控件引用（切页重建；即时保存模式下无跨页脏状态）
         private CheckBox _cbSeconds, _cbWeekday, _cbDateLine, _cbLocal, _cbTz2, _cbWeekNum, _cbAutoFetch, _cbAutoStart, _cbHotkey;
         private TextBox _tbFormat, _tbTzLabel;
         private ComboBox _cboTz, _cboMainTz, _cboClickL, _cboClickM, _cboAdv;
@@ -3727,6 +6211,12 @@ namespace ChinaClock
         private string _accent;
         private Button[] _swatchBtns;   // 强调色色板（选中态标 ✓）
         private string[] _swatchHtml;
+
+        private static readonly string[] NavItems = { "外观", "时钟", "提醒与交互", "假日与日程", "数据与备份" };
+
+        // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无）
+        private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作" };
+        private static readonly int[] _advOptions = { 0, 1, 3, 5, 10, 15, 30 };
 
         // F3：主时区候选（北京默认 + 跟随本机 + 常用城市）；第二时区沿用城市表
         private static readonly SettingsForm.TzItem[] MainTzOptions =
@@ -3784,206 +6274,605 @@ namespace ChinaClock
             catch { return ""; }
         }
 
+        private static int IndexOfId(SettingsForm.TzItem[] options, string id)
+        {
+            for (int i = 0; i < options.Length; i++)
+                if (options[i].Id == id) return i;
+            return 0; // 未知 Id（手改 ini 出错等）回退第一项
+        }
+
+        [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private int Scale(int v) { return (int)Math.Round(v * _s); }
+
         public SettingsForm(ClockForm clock)
         {
             _clock = clock;
             _accent = Settings.Accent;
             Text = "中国时间 · 设置";
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            // DPI 缩放：坐标按 96dpi 设计、按系统 DPI 整体缩放（原固定像素在高缩放下长标签被裁）
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(474, 668);
-            BackColor = Color.White;
-            Font = new Font("Microsoft YaHei UI", 9F);
+            ShowInTaskbar = false;
+            TopMost = true; // 无任务栏按钮的无边框窗：置顶避免被其他窗口盖住后找不到
+            DoubleBuffered = true;
+            AutoScaleMode = AutoScaleMode.None; // 坐标用 Scale() 手动缩放
+
+            _s = 1f;
+            try { using (Graphics g = CreateGraphics()) _s = g.DpiX / 96f; } catch { }
+            int w = Scale(720), h = Scale(520);
+            _navW = Scale(168); _headH = Scale(48);
+            ClientSize = new Size(w, h);
+            P = PanelPalette.Load();
+            BackColor = P.Back;
+            MakeFonts();
+            // Region 覆盖整窗（含最后一列像素），避免右/下边缘透出桌面底色
+            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, w, h), Scale(10)))
+                Region = new Region(p);
+
             // 设置窗弹出在时钟所在的屏幕（副屏任务栏 → 副屏设置窗）
             Screen scr = _clock != null && !_clock.IsDisposed && !_clock.Bounds.IsEmpty
                 ? Screen.FromRectangle(_clock.Bounds)
                 : Screen.PrimaryScreen;
             var wa = scr.WorkingArea;
-            Location = new Point(wa.Right - Width - 24, wa.Bottom - Height - 48);
+            Location = new Point(wa.Right - Width - Scale(24), wa.Bottom - Height - Scale(48));
 
-            // ---- 时钟显示 ----
-            GroupBox g1 = new GroupBox();
-            g1.Text = "时钟显示";
-            g1.Location = new Point(12, 10);
-            g1.Size = new Size(450, 210);
-            _cbSeconds = new CheckBox();
-            _cbSeconds.Text = "显示秒"; _cbSeconds.Location = new Point(16, 26); _cbSeconds.AutoSize = true; _cbSeconds.Checked = Settings.ShowSeconds;
-            _cbWeekday = new CheckBox();
-            _cbWeekday.Text = "显示星期"; _cbWeekday.Location = new Point(112, 26); _cbWeekday.AutoSize = true; _cbWeekday.Checked = Settings.ShowWeekday;
-            _cbDateLine = new CheckBox();
-            _cbDateLine.Text = "显示日期行"; _cbDateLine.Location = new Point(214, 26); _cbDateLine.AutoSize = true; _cbDateLine.Checked = Settings.ShowDateLine;
-            Label l1 = new Label();
-            l1.Text = "自定义时间格式（留空用预设，示例：HH:mm、HH:mm:ss、yyyy-MM-dd）";
-            l1.Location = new Point(16, 58); l1.AutoSize = true;
-            _tbFormat = new TextBox();
-            _tbFormat.Location = new Point(16, 80); _tbFormat.Size = new Size(416, 24); _tbFormat.Text = Settings.CustomTimeFormat;
-            Label lMain = new Label();
-            lMain.Text = "主时区"; lMain.Location = new Point(16, 116); lMain.AutoSize = true;
-            _cboMainTz = new ComboBox();
-            _cboMainTz.Location = new Point(106, 112); _cboMainTz.Size = new Size(326, 24); _cboMainTz.DropDownStyle = ComboBoxStyle.DropDownList;
-            foreach (SettingsForm.TzItem z in MainTzOptions) _cboMainTz.Items.Add(z);
-            _cboMainTz.SelectedIndex = IndexOfId(MainTzOptions, Settings.MainTzId); // 未知 Id 回退选中"北京"
-            _cbTz2 = new CheckBox();
-            _cbTz2.Text = "第二时区"; _cbTz2.Location = new Point(16, 150); _cbTz2.AutoSize = true; _cbTz2.Checked = Settings.ShowSecondClock;
-            _cboTz = new ComboBox();
-            _cboTz.Location = new Point(106, 146); _cboTz.Size = new Size(206, 24); _cboTz.DropDownStyle = ComboBoxStyle.DropDownList;
-            foreach (SettingsForm.TzItem z in TzOptions) _cboTz.Items.Add(z);
-            _cboTz.SelectedIndex = IndexOfId(TzOptions, Settings.SecondTzId);
-            _tbTzLabel = new TextBox();
-            _tbTzLabel.Location = new Point(322, 146); _tbTzLabel.Size = new Size(110, 24); _tbTzLabel.Text = Settings.SecondTzLabel;
-            _cbLocal = new CheckBox();
-            _cbLocal.Text = "显示本地时间（本机时区≠主时区时显示；一致时自动隐藏）"; _cbLocal.Location = new Point(16, 184); _cbLocal.AutoSize = true; _cbLocal.Checked = Settings.ShowLocalClock;
-            g1.Controls.AddRange(new Control[] { _cbSeconds, _cbWeekday, _cbDateLine, l1, _tbFormat, lMain, _cboMainTz, _cbTz2, _cboTz, _tbTzLabel, _cbLocal });
-            Controls.Add(g1);
+            _closeRect = new Rectangle(w - Scale(16) - Scale(32), Scale(8), Scale(32), Scale(32));
 
-            // ---- 日历外观 ----
-            GroupBox g2 = new GroupBox();
-            g2.Text = "日历外观";
-            g2.Location = new Point(12, 228);
-            g2.Size = new Size(450, 124);
-            _cbWeekNum = new CheckBox();
-            _cbWeekNum.Text = "显示周数列"; _cbWeekNum.Location = new Point(16, 26); _cbWeekNum.AutoSize = true; _cbWeekNum.Checked = Settings.ShowWeekNumbers;
-            _rbFollow = new RadioButton();
-            _rbFollow.Text = "深浅跟随系统"; _rbFollow.Location = new Point(130, 25); _rbFollow.AutoSize = true;
-            _rbLight = new RadioButton();
-            _rbLight.Text = "浅色"; _rbLight.Location = new Point(266, 25); _rbLight.AutoSize = true;
-            _rbDark = new RadioButton();
-            _rbDark.Text = "深色"; _rbDark.Location = new Point(336, 25); _rbDark.AutoSize = true;
-            if (Settings.ThemeMode == 2) _rbDark.Checked = true;
-            else if (Settings.ThemeMode == 1) _rbLight.Checked = true;
-            else _rbFollow.Checked = true;
-            Label l2 = new Label();
-            l2.Text = "强调色"; l2.Location = new Point(16, 66); l2.AutoSize = true;
+            // 左侧分类导航（自绘：选中 SelBg+强调色，悬停 Hover；双缓冲防悬停闪烁）
+            _nav = new DbPanel();
+            _nav.Location = new Point(0, _headH);
+            _nav.Size = new Size(_navW, h - _headH);
+            _nav.BackColor = P.Back;
+            _nav.Cursor = Cursors.Hand;
+            _nav.Paint += NavPaint;
+            _nav.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                int i = NavHit(e.Location);
+                if (i != _navHot)
+                {
+                    int old = _navHot;
+                    _navHot = i;
+                    if (old >= 0) _nav.Invalidate(NavRect(old)); // 只重绘悬停变化的两项，避免整栏闪动
+                    if (i >= 0) _nav.Invalidate(NavRect(i));
+                }
+            };
+            _nav.MouseLeave += delegate
+            {
+                if (_navHot != -1) { _nav.Invalidate(NavRect(_navHot)); _navHot = -1; }
+            };
+            _nav.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                int i = NavHit(e.Location);
+                if (i >= 0 && i != _page) { FlushText(); _page = i; BuildPage(); _nav.Invalidate(); }
+            };
+            Controls.Add(_nav);
+
+            // 右侧内容区由 BuildPage() 按当前页整块创建（每次切页重建，无滚动残留）
+
+            FormClosing += delegate { FlushText(); }; // 文本框未失焦的编辑兜底提交（Esc 直接关窗时）
+            FormClosed += delegate
+            {
+                foreach (Font f in _fonts) f.Dispose();
+                _fonts.Clear();
+            };
+
+            BuildPage();
+        }
+
+        private void MakeFonts()
+        {
+            _fHeader = AddFont(new Font("Microsoft YaHei UI", 11F, FontStyle.Bold));
+            _fNav = AddFont(new Font("Microsoft YaHei UI", 9.5F));
+            _fPage = AddFont(new Font("Microsoft YaHei UI", 11.5F, FontStyle.Bold));
+            _fTitle = AddFont(new Font("Microsoft YaHei UI", 9.5F));
+            _fDesc = AddFont(new Font("Microsoft YaHei UI", 8.25F));
+            _fCtl = AddFont(new Font("Microsoft YaHei UI", 9F));
+            _fClose = AddFont(new Font("Segoe UI", 12F));
+        }
+
+        private Font AddFont(Font f) { _fonts.Add(f); return f; }
+
+        // ---------- 导航 ----------
+
+        private Rectangle NavRect(int i)
+        {
+            return new Rectangle(Scale(12), Scale(12) + i * Scale(44), _nav.Width - Scale(24), Scale(36));
+        }
+
+        private int NavHit(Point p)
+        {
+            int i = (p.Y - Scale(12)) / Scale(44);
+            if (i < 0 || i >= NavItems.Length) return -1;
+            return NavRect(i).Contains(p) ? i : -1;
+        }
+
+        private void NavPaint(object s, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int i = 0; i < NavItems.Length; i++)
+            {
+                Rectangle r = NavRect(i);
+                if (i == _page)
+                {
+                    using (SolidBrush b = new SolidBrush(P.SelBg)) g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
+                }
+                else if (i == _navHot)
+                {
+                    using (SolidBrush b = new SolidBrush(P.Hover)) g.FillPath(b, UiDraw.RoundedPath(r, Scale(6)));
+                }
+                TextRenderer.DrawText(g, NavItems[i], _fNav, r, i == _page ? P.Accent : P.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+            using (Pen pen = new Pen(P.Border))
+                g.DrawLine(pen, _nav.Width - 1, 0, _nav.Width - 1, _nav.Height);
+        }
+
+        // ---------- 页面构建 ----------
+
+        private void BuildPage()
+        {
+            _building = true;
+            // 内容面板整块重建：靠 AutoScroll 开关重置滚动会残留上一页的滚动量
+            // （SuspendLayout 期间被恢复），把新页整体顶下去形成顶部大片留白；
+            // 新面板从零开始，双缓冲同时消除滚动重绘闪烁
+            if (_content != null)
+            {
+                Controls.Remove(_content);
+                _content.Dispose();
+            }
+            _content = new DbPanel();
+            _content.Location = new Point(_navW + 1, _headH);
+            _content.Size = new Size(ClientSize.Width - _navW - 1, ClientSize.Height - _headH);
+            _content.AutoScroll = true;
+            _content.BackColor = P.Back;
+            _content.Paint += delegate(object s, PaintEventArgs e2)
+            {
+                using (Pen pen = new Pen(P.Border)) e2.Graphics.DrawLine(pen, 0, 0, _content.Width, 0);
+            };
+            Controls.Add(_content);
+            _content.BringToFront();
+            _rowY = 0;
+            switch (_page)
+            {
+                case 0: BuildAppearance(); break;
+                case 1: BuildClock(); break;
+                case 2: BuildInteract(); break;
+                case 3: BuildHoliday(); break;
+                case 4: BuildData(); break;
+            }
+            // 尾部留白（撑出滚动余量）
+            Label tail = new Label();
+            tail.Size = new Size(1, Scale(18));
+            tail.Location = new Point(0, _rowY);
+            tail.BackColor = P.Back;
+            _content.Controls.Add(tail);
+            _content.Select(); // 滚轮消息发给焦点控件：把焦点交给内容面板，切页后滚轮即可直接滚动
+            _textDirty = false;
+            _building = false;
+        }
+
+        private void AddPageTitle(string text)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = _fPage;
+            l.ForeColor = P.Text;
+            l.BackColor = P.Back;
+            l.AutoSize = true;
+            l.Location = new Point(Scale(28), Scale(16));
+            _content.Controls.Add(l);
+            _rowY = Scale(16) + Scale(36);
+        }
+
+        // 一行：左侧标题(+灰色说明)，右侧控件，底部 1px 分隔线。
+        // 返回说明 Label（无说明时返回 null）——「立即更新」行的动态状态文本用。
+        private Label AddRow(string title, string desc, Control right, bool danger)
+        {
+            int padL = Scale(28), padR = Scale(24);
+            int rowH = desc != null ? Scale(58) : Scale(44);
+
+            Label t = new Label();
+            t.Text = title;
+            t.Font = _fTitle;
+            t.ForeColor = danger ? P.Red : P.Text;
+            t.BackColor = P.Back;
+            t.AutoSize = true;
+            t.Location = new Point(padL, _rowY + (desc != null ? Scale(9) : Scale(13)));
+            _content.Controls.Add(t);
+
+            Label descLabel = null;
+            if (desc != null)
+            {
+                descLabel = new Label();
+                descLabel.Text = desc;
+                descLabel.Font = _fDesc;
+                descLabel.ForeColor = P.Sub;
+                descLabel.BackColor = P.Back;
+                descLabel.AutoSize = true;
+                descLabel.Location = new Point(padL, _rowY + Scale(31));
+                _content.Controls.Add(descLabel);
+            }
+
+            if (right != null)
+            {
+                right.Font = _fCtl;
+                right.BackColor = P.Back;
+                right.ForeColor = P.Text;
+                int cw = right is CheckBox ? right.GetPreferredSize(Size.Empty).Width : right.Width;
+                right.Location = new Point(_content.Width - padR - cw, _rowY + (rowH - right.Height) / 2);
+                _content.Controls.Add(right);
+            }
+
+            Label sep = new Label();
+            sep.BackColor = P.Border;
+            sep.Location = new Point(padL, _rowY + rowH);
+            sep.Size = new Size(_content.Width - padL - padR, 1);
+            _content.Controls.Add(sep);
+            _rowY += rowH;
+            return descLabel;
+        }
+
+        // 全宽输入行：标题+说明在上，控件整行铺在下（Win11 文本输入行式样，避免长说明与右对齐控件相撞）
+        private void AddRowFull(string title, string desc, Control right)
+        {
+            int padL = Scale(28), padR = Scale(24);
+            int rowH = Scale(88);
+
+            Label t = new Label();
+            t.Text = title;
+            t.Font = _fTitle;
+            t.ForeColor = P.Text;
+            t.BackColor = P.Back;
+            t.AutoSize = true;
+            t.Location = new Point(padL, _rowY + Scale(9));
+            _content.Controls.Add(t);
+
+            if (desc != null)
+            {
+                Label d = new Label();
+                d.Text = desc;
+                d.Font = _fDesc;
+                d.ForeColor = P.Sub;
+                d.BackColor = P.Back;
+                d.AutoSize = true;
+                d.Location = new Point(padL, _rowY + Scale(31));
+                _content.Controls.Add(d);
+            }
+
+            right.Location = new Point(padL, _rowY + Scale(50));
+            right.Width = _content.Width - padL - padR;
+            _content.Controls.Add(right);
+
+            Label sep = new Label();
+            sep.BackColor = P.Border;
+            sep.Location = new Point(padL, _rowY + rowH);
+            sep.Size = new Size(_content.Width - padL - padR, 1);
+            _content.Controls.Add(sep);
+            _rowY += rowH;
+        }
+
+        // ---------- 通用控件工厂（统一接入主题色 + 即时保存事件） ----------
+
+        private CheckBox NewCheck(bool val)
+        {
+            CheckBox cb = new CheckBox();
+            cb.AutoSize = true;
+            cb.Checked = val;
+            cb.ForeColor = P.Text;
+            cb.BackColor = P.Back;
+            cb.Font = _fCtl;
+            cb.CheckedChanged += delegate { Apply(); };
+            return cb;
+        }
+
+        private ComboBox NewCombo(int w, int selIdx, object[] items)
+        {
+            ComboBox c = new ComboBox();
+            c.DropDownStyle = ComboBoxStyle.DropDownList;
+            c.Size = new Size(w, Scale(24));
+            foreach (object o in items) c.Items.Add(o);
+            c.SelectedIndex = selIdx;
+            c.SelectedIndexChanged += delegate { Apply(); };
+            return c;
+        }
+
+        private RadioButton NewRadio(string text, bool val)
+        {
+            RadioButton rb = new RadioButton();
+            rb.Text = text;
+            rb.AutoSize = true;
+            rb.Checked = val;
+            rb.ForeColor = P.Text;
+            rb.BackColor = P.Back;
+            rb.Font = _fCtl;
+            rb.CheckedChanged += delegate { Apply(); };
+            return rb;
+        }
+
+        private RoundButton NewButton(string text, int w, bool primary)
+        {
+            RoundButton b = new RoundButton();
+            b.Text = text;
+            b.Size = new Size(w, Scale(30));
+            b.Font = _fCtl;
+            b.Primary = primary;
+            b.Accent = P.Accent;
+            if (primary) b.TextC = Color.White;
+            else { b.TextC = P.Text; b.NeutralBg = P.BtnBg; b.NeutralBorder = P.Border; }
+            return b;
+        }
+
+        // 文本框外包圆角描边容器（AgendaEditor 同款视觉）；失焦/回车提交，输入仅标脏
+        private Panel NewTextWrap(TextBox tb, int w, int h)
+        {
+            Panel box = new Panel();
+            box.Size = new Size(w, h);
+            Color bg = P.Dark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(250, 250, 250);
+            Color bd = P.Dark ? Color.FromArgb(72, 72, 72) : Color.FromArgb(216, 216, 216);
+            box.Paint += delegate(object s, PaintEventArgs e2)
+            {
+                Graphics g = e2.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle rb = new Rectangle(0, 0, box.Width - 1, box.Height - 1);
+                using (GraphicsPath p = UiDraw.RoundedPath(rb, 6))
+                {
+                    using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
+                    using (Pen pen = new Pen(bd)) g.DrawPath(pen, p);
+                }
+            };
+            tb.BorderStyle = BorderStyle.None;
+            tb.Font = _fCtl;
+            tb.BackColor = bg;
+            tb.ForeColor = P.Text;
+            tb.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; // AddRowFull 拉宽容器时跟随
+            tb.Width = w - Scale(20);
+            tb.Location = new Point(Scale(10), (h - tb.Height) / 2);
+            tb.TextChanged += delegate { _textDirty = true; };
+            tb.LostFocus += delegate { FlushText(); };
+            tb.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; FlushText(); }
+            };
+            box.Controls.Add(tb);
+            return box;
+        }
+
+        private Panel NewThemeRadios()
+        {
+            Panel pn = new Panel();
+            pn.BackColor = P.Back;
+            pn.Size = new Size(Scale(340), Scale(28));
+            _rbFollow = NewRadio("跟随系统", Settings.ThemeMode == 0);
+            _rbLight = NewRadio("浅色", Settings.ThemeMode == 1);
+            _rbDark = NewRadio("深色", Settings.ThemeMode == 2);
+            _rbFollow.Location = new Point(0, Scale(3));
+            _rbLight.Location = new Point(Scale(112), Scale(3));
+            _rbDark.Location = new Point(Scale(186), Scale(3));
+            pn.Controls.AddRange(new Control[] { _rbFollow, _rbLight, _rbDark });
+            return pn;
+        }
+
+        private Panel NewSwatches()
+        {
+            Panel pn = new Panel();
+            pn.BackColor = P.Back;
+            pn.Size = new Size(Scale(318), Scale(30));
             string[] swatches = { "#4472C4", "#C94F4F", "#2E8B57", "#D97941", "#7A5FB5", "#0F8A8A" };
-            Button[] sw = new Button[swatches.Length];
             _swatchHtml = swatches;
             _swatchBtns = new Button[swatches.Length];
             for (int i = 0; i < swatches.Length; i++)
             {
                 string c = swatches[i];
-                sw[i] = new Button();
-                sw[i].Size = new Size(28, 28);
-                sw[i].Location = new Point(78 + i * 36, 58);
-                sw[i].FlatStyle = FlatStyle.Flat;
-                sw[i].BackColor = ColorTranslator.FromHtml(c);
-                sw[i].ForeColor = Color.White;
-                sw[i].Click += delegate { _accent = c; MarkSwatch(); };
-                _swatchBtns[i] = sw[i];
-                g2.Controls.Add(sw[i]);
+                Button b = new Button();
+                b.Size = new Size(Scale(26), Scale(26));
+                b.Location = new Point(i * Scale(34), Scale(2));
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderSize = 0;
+                b.BackColor = ColorTranslator.FromHtml(c);
+                b.ForeColor = Color.White;
+                b.Font = _fCtl;
+                b.Click += delegate { _accent = c; MarkSwatch(); Apply(); };
+                _swatchBtns[i] = b;
+                pn.Controls.Add(b);
             }
-            MarkSwatch(); // 当前强调色标"✓"（原色板无选中态）
-            Button btnCustom = new Button();
-            btnCustom.Text = "自定义…";
-            btnCustom.Location = new Point(300, 57);
-            btnCustom.Size = new Size(88, 28);
-            btnCustom.Click += delegate
+            MarkSwatch(); // 当前强调色标"✓"
+            RoundButton custom = new RoundButton();
+            custom.Text = "自定义…";
+            custom.Size = new Size(Scale(76), Scale(28));
+            custom.Location = new Point(6 * Scale(34) + Scale(2), Scale(1));
+            custom.Primary = false;
+            custom.Accent = P.Accent;
+            custom.TextC = P.Sub;
+            custom.NeutralBg = P.BtnBg;
+            custom.NeutralBorder = P.Border;
+            custom.Font = _fCtl;
+            custom.Click += delegate
             {
                 ColorDialog cd = new ColorDialog();
                 cd.FullOpen = true;
                 try { cd.Color = ColorTranslator.FromHtml(_accent); } catch { }
-                if (cd.ShowDialog(this) == DialogResult.OK) { _accent = "#" + cd.Color.R.ToString("X2") + cd.Color.G.ToString("X2") + cd.Color.B.ToString("X2"); MarkSwatch(); }
+                if (cd.ShowDialog(this) == DialogResult.OK)
+                {
+                    _accent = "#" + cd.Color.R.ToString("X2") + cd.Color.G.ToString("X2") + cd.Color.B.ToString("X2");
+                    MarkSwatch();
+                    Apply();
+                }
             };
-            Label l3 = new Label();
-            l3.Text = "主题与强调色保存后立即生效"; l3.Location = new Point(16, 100); l3.AutoSize = true; l3.ForeColor = Color.FromArgb(130, 130, 130);
-            g2.Controls.AddRange(new Control[] { _cbWeekNum, _rbFollow, _rbLight, _rbDark, l2, btnCustom, l3 });
-            Controls.Add(g2);
+            pn.Controls.Add(custom);
+            return pn;
+        }
 
-            // ---- 假日与日程数据 ----
-            GroupBox g3 = new GroupBox();
-            g3.Text = "假日与日程数据";
-            g3.Location = new Point(12, 360);
-            g3.Size = new Size(450, 124);
-            _cbAutoFetch = new CheckBox();
-            _cbAutoFetch.Text = "自动更新法定假日/调休数据（holiday-cn 数据源，每日一次）";
-            _cbAutoFetch.Location = new Point(16, 26); _cbAutoFetch.AutoSize = true; _cbAutoFetch.Checked = Settings.AutoFetchHolidays;
-            Button btnFetch = new Button();
-            btnFetch.Text = "立即更新";
-            btnFetch.Location = new Point(16, 56); btnFetch.Size = new Size(92, 27);
-            _lblFetch = new Label();
-            _lblFetch.Text = FetchStateText();
-            _lblFetch.Location = new Point(118, 61); _lblFetch.AutoSize = true;
-            btnFetch.Click += delegate
+        // ---------- 页 0 外观 ----------
+
+        private void BuildAppearance()
+        {
+            AddPageTitle("外观");
+            AddRow("主题模式", "日历面板与设置窗的深浅配色", NewThemeRadios(), false);
+            AddRow("强调色", "选中态、按钮与强调元素的颜色", NewSwatches(), false);
+            _cbWeekNum = NewCheck(Settings.ShowWeekNumbers);
+            AddRow("显示周数列", "月历左侧显示 ISO 周数", _cbWeekNum, false);
+        }
+
+        // ---------- 页 1 时钟 ----------
+
+        private void BuildClock()
+        {
+            AddPageTitle("时钟");
+            _cbSeconds = NewCheck(Settings.ShowSeconds);
+            AddRow("显示秒", "时间末尾追加秒数", _cbSeconds, false);
+            _cbWeekday = NewCheck(Settings.ShowWeekday);
+            AddRow("显示星期", "时间旁显示星期几", _cbWeekday, false);
+            _cbDateLine = NewCheck(Settings.ShowDateLine);
+            AddRow("显示日期行", "时钟第二行显示日期", _cbDateLine, false);
+
+            _tbFormat = new TextBox();
+            _tbFormat.Text = Settings.CustomTimeFormat;
+            Panel fmtBox = NewTextWrap(_tbFormat, Scale(220), Scale(30));
+            AddRowFull("自定义时间格式", "留空用预设；示例 HH:mm、HH:mm:ss、yyyy-MM-dd", fmtBox);
+
+            _cboMainTz = NewCombo(Scale(240), IndexOfId(MainTzOptions, Settings.MainTzId), MainTzOptions);
+            AddRow("主时区", "时钟显示的时区（跟随本机 = 与电脑设置一致）", _cboMainTz, false);
+
+            _cbTz2 = NewCheck(Settings.ShowSecondClock);
+            AddRow("第二时区", "在时钟下方追加另一时区", _cbTz2, false);
+            _cboTz = NewCombo(Scale(200), IndexOfId(TzOptions, Settings.SecondTzId), TzOptions);
+            AddRow("第二时区城市", "第二时区显示的城市", _cboTz, false);
+            _tbTzLabel = new TextBox();
+            _tbTzLabel.Text = Settings.SecondTzLabel;
+            Panel lblBox = NewTextWrap(_tbTzLabel, Scale(160), Scale(30));
+            AddRow("第二时区标签", "留空用城市名", lblBox, false);
+
+            _cbLocal = NewCheck(Settings.ShowLocalClock);
+            AddRow("显示本地时间", "本机时区≠主时区时显示；一致时自动隐藏", _cbLocal, false);
+
+            // 原右键菜单的低频入口收编到设置窗（菜单只留高频项）
+            RoundButton ts = NewButton("打开…", Scale(96), false);
+            AddRow("系统时间设置", "打开 Windows 的日期与时间设置", ts, false);
+            ts.Click += delegate
             {
-                btnFetch.Enabled = false;
-                _lblFetch.Text = "正在更新…";
+                try { Process.Start("ms-settings:dateandtime"); }
+                catch { try { Process.Start("control", "timedate.cpl"); } catch { } }
+            };
+
+            RoundButton fit = NewButton("重新校准", Scale(96), false);
+            AddRow("重新校准位置", "时钟与任务栏系统时钟错位后重新对位", fit, false);
+            fit.Click += delegate
+            {
+                if (_clock != null && !_clock.IsDisposed) _clock.Recalibrate();
+            };
+
+            UpdateTz2State();
+            _cbTz2.CheckedChanged += delegate { UpdateTz2State(); };
+        }
+
+        // 第二时区关闭时置灰城市/标签
+        private void UpdateTz2State()
+        {
+            bool on = _cbTz2 != null && _cbTz2.Checked;
+            if (_cboTz != null) _cboTz.Enabled = on;
+            if (_tbTzLabel != null && _tbTzLabel.Parent != null) _tbTzLabel.Parent.Enabled = on;
+        }
+
+        // ---------- 页 2 提醒与交互 ----------
+
+        private void BuildInteract()
+        {
+            AddPageTitle("提醒与交互");
+            _cboClickL = NewCombo(Scale(150), ClampAction(Settings.ClickActionLeft, 0), ClickActions);
+            AddRow("左键单击时钟", "点击任务栏时钟执行的动作", _cboClickL, false);
+            _cboClickM = NewCombo(Scale(150), ClampAction(Settings.ClickActionMiddle, 1), ClickActions);
+            AddRow("中键单击时钟", "中键点击任务栏时钟执行的动作", _cboClickM, false);
+            _cboAdv = NewCombo(Scale(130), AdvIndex(), AdvLabels());
+            AddRow("日程提醒提前", "日程开始前弹出气泡提醒的提前量", _cboAdv, false);
+            _cbHotkey = NewCheck(Settings.HotkeyEnabled);
+            AddRow("全局热键 Ctrl+Alt+C", "打开/关闭日历面板（与其他程序热键冲突时静默放弃）", _cbHotkey, false);
+        }
+
+        private static int ClampAction(int v, int defIdx)
+        {
+            return v >= 0 && v < ClickActions.Length ? v : defIdx;
+        }
+
+        private static string[] AdvLabels()
+        {
+            string[] a = new string[_advOptions.Length];
+            for (int i = 0; i < _advOptions.Length; i++) a[i] = _advOptions[i] == 0 ? "不提前" : _advOptions[i] + " 分钟";
+            return a;
+        }
+
+        private int AdvIndex()
+        {
+            int i = Array.IndexOf(_advOptions, Settings.RemindAdvanceMinutes);
+            return i >= 0 ? i : 0;
+        }
+
+        // ---------- 页 3 假日与日程 ----------
+
+        private void BuildHoliday()
+        {
+            AddPageTitle("假日与日程");
+            _cbAutoFetch = NewCheck(Settings.AutoFetchHolidays);
+            AddRow("自动更新假日数据", "holiday-cn 数据源，每日一次", _cbAutoFetch, false);
+
+            RoundButton fetch = NewButton("立即更新", Scale(96), false);
+            _lblFetch = AddRow("假日数据", FetchStateText(), fetch, false);
+            fetch.Click += delegate
+            {
+                fetch.Enabled = false;
+                if (_lblFetch != null) _lblFetch.Text = "正在更新…";
                 HolidayFeed.FetchAsync(delegate(bool fetchOk)
                 {
                     try
                     {
                         BeginInvoke((MethodInvoker)delegate
                         {
-                            btnFetch.Enabled = true;
-                            _lblFetch.Text = fetchOk ? "更新完成：" + Settings.HolidaysFetchedAt : "更新失败（离线时使用缓存/内置规则）";
+                            fetch.Enabled = true;
+                            if (_lblFetch != null && !_lblFetch.IsDisposed)
+                                _lblFetch.Text = fetchOk ? "更新完成：" + Settings.HolidaysFetchedAt : "更新失败（离线时使用缓存/内置规则）";
                         });
                     }
                     catch { }
                 });
             };
-            Button btnHol = new Button();
-            btnHol.Text = "节假日配置…";
-            btnHol.Location = new Point(16, 92); btnHol.Size = new Size(110, 27);
-            btnHol.Click += delegate
-            {
-                CalendarData.EnsureOverrideFile();
-                try { Process.Start("notepad.exe", CalendarData.OverrideFilePath); }
-                catch (Exception ex) { MessageBox.Show("打开配置失败：" + ex.Message, "中国时间"); }
-            };
-            Button btnAgenda = new Button();
-            btnAgenda.Text = "日程文件…";
-            btnAgenda.Location = new Point(136, 92); btnAgenda.Size = new Size(110, 27);
-            btnAgenda.Click += delegate
-            {
-                AgendaStore.EnsureFile();
-                try { Process.Start("notepad.exe", AgendaStore.FilePath); }
-                catch (Exception ex) { MessageBox.Show("打开日程失败：" + ex.Message, "中国时间"); }
-            };
-            g3.Controls.AddRange(new Control[] { _cbAutoFetch, btnFetch, _lblFetch, btnHol, btnAgenda });
-            Controls.Add(g3);
 
-            // ---- 通用 ----
-            GroupBox g4 = new GroupBox();
-            g4.Text = "通用";
-            g4.Location = new Point(12, 492);
-            g4.Size = new Size(450, 130);
-            _cbAutoStart = new CheckBox();
-            _cbAutoStart.Text = "开机自启（登录时启动）";
-            _cbAutoStart.Location = new Point(16, 22); _cbAutoStart.AutoSize = true; _cbAutoStart.Checked = ClockForm.IsAutoStart();
-            Label lClickL = new Label();
-            lClickL.Text = "左键单击时钟"; lClickL.Location = new Point(16, 50); lClickL.AutoSize = true;
-            _cboClickL = new ComboBox();
-            _cboClickL.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboClickL.Location = new Point(106, 46); _cboClickL.Size = new Size(140, 24);
-            foreach (string s in ClickActions) _cboClickL.Items.Add(s);
-            _cboClickL.SelectedIndex = Settings.ClickActionLeft >= 0 && Settings.ClickActionLeft < ClickActions.Length ? Settings.ClickActionLeft : 0;
-            Label lClickM = new Label();
-            lClickM.Text = "中键单击"; lClickM.Location = new Point(262, 50); lClickM.AutoSize = true;
-            _cboClickM = new ComboBox();
-            _cboClickM.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboClickM.Location = new Point(326, 46); _cboClickM.Size = new Size(114, 24);
-            foreach (string s in ClickActions) _cboClickM.Items.Add(s);
-            _cboClickM.SelectedIndex = Settings.ClickActionMiddle >= 0 && Settings.ClickActionMiddle < ClickActions.Length ? Settings.ClickActionMiddle : 1;
-            Label lAdv = new Label();
-            lAdv.Text = "提醒提前"; lAdv.Location = new Point(16, 82); lAdv.AutoSize = true;
-            _cboAdv = new ComboBox();
-            _cboAdv.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboAdv.Location = new Point(106, 78); _cboAdv.Size = new Size(140, 24);
-            foreach (int m in _advOptions) _cboAdv.Items.Add(m == 0 ? "不提前" : m + " 分钟");
-            int advIdx = Array.IndexOf(_advOptions, Settings.RemindAdvanceMinutes);
-            _cboAdv.SelectedIndex = advIdx >= 0 ? advIdx : 0;
-            _cbHotkey = new CheckBox();
-            _cbHotkey.Text = "全局热键 Ctrl+Alt+C";
-            _cbHotkey.Location = new Point(262, 80); _cbHotkey.AutoSize = true; _cbHotkey.Checked = Settings.HotkeyEnabled;
-            // A9：配置备份（settings/holidays/agenda 三段打包单文件）/ 导入 / 恢复默认
-            Button btnExport = new Button();
-            btnExport.Text = "导出配置…";
-            btnExport.Location = new Point(16, 100); btnExport.Size = new Size(88, 26);
-            btnExport.Click += delegate
+            RoundButton hol = NewButton("配置…", Scale(96), false);
+            AddRow("节假日配置", "月历上点选标 休/班，再点一次取消；无需记格式", hol, false);
+            hol.Click += delegate
+            {
+                try { new HolidayOverrideForm().ShowDialog(this); }
+                catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, "中国时间"); }
+            };
+
+            RoundButton ag = NewButton("管理…", Scale(96), false);
+            AddRow("日程管理", "结构化管理日程与倒数日；纯文本编辑为弹窗内可选入口", ag, false);
+            ag.Click += delegate
+            {
+                try { new AgendaManagerForm().ShowDialog(this); }
+                catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, "中国时间"); }
+            };
+
+            RoundButton fs = NewButton("飞书同步…", Scale(116), false);
+            AddRow("飞书同步", "与飞书多维表格双向同步（手机/其他电脑互通）", fs, false);
+            fs.Click += delegate
+            {
+                try { new FeishuSyncForm().ShowDialog(this); }
+                catch (Exception ex) { MessageBox.Show("打开飞书同步失败：" + ex.Message, "中国时间"); }
+            };
+        }
+
+        // ---------- 页 4 数据与备份 ----------
+
+        private void BuildData()
+        {
+            AddPageTitle("数据与备份");
+            _cbAutoStart = NewCheck(ClockForm.IsAutoStart());
+            AddRow("开机自启", "登录 Windows 时自动启动", _cbAutoStart, false);
+
+            RoundButton exp = NewButton("导出配置…", Scale(116), false);
+            AddRow("导出配置", "设置+节假日+日程打包为单文件备份", exp, false);
+            exp.Click += delegate
             {
                 try
                 {
@@ -3998,10 +6887,10 @@ namespace ChinaClock
                 }
                 catch (Exception ex) { MessageBox.Show("导出失败：" + ex.Message, "中国时间"); }
             };
-            Button btnImport = new Button();
-            btnImport.Text = "导入配置…";
-            btnImport.Location = new Point(110, 100); btnImport.Size = new Size(88, 26);
-            btnImport.Click += delegate
+
+            RoundButton imp = NewButton("导入配置…", Scale(116), false);
+            AddRow("导入配置", "从备份文件还原，导入后立即生效", imp, false);
+            imp.Click += delegate
             {
                 try
                 {
@@ -4012,54 +6901,98 @@ namespace ChinaClock
                         if (ConfigBundle.Import(dlg.FileName))
                         {
                             if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                            RefreshControlsFromSettings();
                             MessageBox.Show("导入成功，设置已应用。", "中国时间");
+                            Retheme(); // 重建当前页 + 重载主题（导入可能改了主题/强调色）
                         }
                         else MessageBox.Show("文件格式不符（缺少配置备份文件头或 settings 段）。", "中国时间");
                     }
                 }
                 catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message, "中国时间"); }
             };
-            Button btnReset = new Button();
-            btnReset.Text = "恢复默认设置";
-            btnReset.Location = new Point(204, 100); btnReset.Size = new Size(110, 26);
-            btnReset.Click += delegate
+
+            RoundButton reset = NewButton("恢复默认设置", Scale(120), false);
+            AddRow("恢复默认设置", "仅重置设置项；日程、节假日与飞书同步配置不受影响", reset, true);
+            reset.Click += delegate
             {
-                if (MessageBox.Show("恢复默认设置？\n日程与节假日数据不受影响。", "中国时间",
+                if (MessageBox.Show("恢复默认设置？\n日程、节假日与飞书同步配置不受影响。", "中国时间",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Settings.ResetToDefaults();
                 if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                RefreshControlsFromSettings();
+                Retheme();
             };
-            g4.Controls.AddRange(new Control[] { _cbAutoStart, lClickL, _cboClickL, lClickM, _cboClickM, lAdv, _cboAdv, _cbHotkey, btnExport, btnImport, btnReset });
-            Controls.Add(g4);
-
-            // ---- 保存/取消 ----
-            Button ok = new Button();
-            ok.Text = "保存";
-            ok.Size = new Size(88, 30);
-            ok.Location = new Point(286, 630);
-            ok.Click += delegate { SaveAndClose(); };
-            Button cancel = new Button();
-            cancel.Text = "取消";
-            cancel.Size = new Size(88, 30);
-            cancel.Location = new Point(382, 630);
-            cancel.Click += delegate { Close(); };
-            Controls.Add(ok);
-            Controls.Add(cancel);
-            AcceptButton = ok;
-            CancelButton = cancel;
         }
 
-        // 时钟点击动作文案（下标即动作枚举：0=面板 1=设置 2=新建日程 3=无）
-        private static readonly string[] ClickActions = { "打开日历面板", "打开设置", "新建日程", "无操作" };
-        private static readonly int[] _advOptions = { 0, 1, 3, 5, 10, 15, 30 };
+        // ---------- 即时保存 ----------
 
-        private static int IndexOfId(SettingsForm.TzItem[] options, string id)
+        // 当前页控件值 → Settings → 写盘 → 刷新时钟；页 0 主题/强调色变更时自身即时换肤
+        private void Apply()
         {
-            for (int i = 0; i < options.Length; i++)
-                if (options[i].Id == id) return i;
-            return 0; // 未知 Id（手改 ini 出错等）回退第一项
+            if (_building) return;
+            int oldTheme = Settings.ThemeMode;
+            string oldAccent = Settings.Accent;
+            switch (_page)
+            {
+                case 0:
+                    Settings.ShowWeekNumbers = _cbWeekNum.Checked;
+                    Settings.ThemeMode = _rbDark.Checked ? 2 : (_rbLight.Checked ? 1 : 0);
+                    Settings.Accent = _accent;
+                    break;
+                case 1:
+                    Settings.ShowSeconds = _cbSeconds.Checked;
+                    Settings.ShowWeekday = _cbWeekday.Checked;
+                    Settings.ShowDateLine = _cbDateLine.Checked;
+                    Settings.ShowLocalClock = _cbLocal.Checked;
+                    Settings.CustomTimeFormat = _tbFormat.Text.Trim();
+                    SettingsForm.TzItem mainTz = _cboMainTz.SelectedItem as SettingsForm.TzItem;
+                    if (mainTz != null) Settings.MainTzId = mainTz.Id;
+                    Settings.ShowSecondClock = _cbTz2.Checked;
+                    SettingsForm.TzItem tz = _cboTz.SelectedItem as SettingsForm.TzItem;
+                    if (tz != null)
+                    {
+                        Settings.SecondTzId = tz.Id;
+                        if (_tbTzLabel.Text.Trim().Length > 0) Settings.SecondTzLabel = _tbTzLabel.Text.Trim();
+                        else Settings.SecondTzLabel = tz.Label;
+                    }
+                    break;
+                case 2:
+                    if (_cboClickL.SelectedIndex >= 0) Settings.ClickActionLeft = _cboClickL.SelectedIndex;
+                    if (_cboClickM.SelectedIndex >= 0) Settings.ClickActionMiddle = _cboClickM.SelectedIndex;
+                    if (_cboAdv.SelectedIndex >= 0) Settings.RemindAdvanceMinutes = _advOptions[_cboAdv.SelectedIndex];
+                    Settings.HotkeyEnabled = _cbHotkey.Checked;
+                    break;
+                case 3:
+                    Settings.AutoFetchHolidays = _cbAutoFetch.Checked;
+                    break;
+                case 4:
+                    ClockForm.SetAutoStart(_cbAutoStart.Checked);
+                    break;
+            }
+            Settings.Save();
+            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
+            if (_page == 0 && (Settings.ThemeMode != oldTheme ||
+                !string.Equals(Settings.Accent, oldAccent, StringComparison.OrdinalIgnoreCase)))
+                Retheme();
+        }
+
+        // 文本框编辑提交（失焦/回车/关窗兜底）；无未提交编辑时为空操作
+        private void FlushText()
+        {
+            if (_building || !_textDirty) return;
+            _textDirty = false;
+            Apply();
+        }
+
+        // 主题/强调色变更（或导入/恢复默认）后：重载配色并重建当前页
+        private void Retheme()
+        {
+            P = PanelPalette.Load();
+            BackColor = P.Back;
+            _nav.BackColor = P.Back;
+            _content.BackColor = P.Back;
+            MakeFonts(); // 旧字体在窗体关闭时统一释放
+            Invalidate();
+            _nav.Invalidate();
+            BuildPage();
         }
 
         // 色板选中态：与当前 _accent 一致的色块标 ✓
@@ -4070,67 +7003,61 @@ namespace ChinaClock
                 _swatchBtns[i].Text = string.Equals(_swatchHtml[i], _accent, StringComparison.OrdinalIgnoreCase) ? "✓" : "";
         }
 
-        // 导入/恢复默认后：把控件值同步回 Settings 当前值（窗保持打开）
-        private void RefreshControlsFromSettings()
-        {
-            _accent = Settings.Accent;
-            _cbSeconds.Checked = Settings.ShowSeconds;
-            _cbWeekday.Checked = Settings.ShowWeekday;
-            _cbDateLine.Checked = Settings.ShowDateLine;
-            _cbLocal.Checked = Settings.ShowLocalClock;
-            _tbFormat.Text = Settings.CustomTimeFormat;
-            _cboMainTz.SelectedIndex = IndexOfId(MainTzOptions, Settings.MainTzId);
-            _cbTz2.Checked = Settings.ShowSecondClock;
-            _cboTz.SelectedIndex = IndexOfId(TzOptions, Settings.SecondTzId);
-            _tbTzLabel.Text = Settings.SecondTzLabel;
-            _cbWeekNum.Checked = Settings.ShowWeekNumbers;
-            if (Settings.ThemeMode == 2) _rbDark.Checked = true;
-            else if (Settings.ThemeMode == 1) _rbLight.Checked = true;
-            else _rbFollow.Checked = true;
-            MarkSwatch();
-            _cbAutoFetch.Checked = Settings.AutoFetchHolidays;
-            _cboClickL.SelectedIndex = Settings.ClickActionLeft >= 0 && Settings.ClickActionLeft < ClickActions.Length ? Settings.ClickActionLeft : 0;
-            _cboClickM.SelectedIndex = Settings.ClickActionMiddle >= 0 && Settings.ClickActionMiddle < ClickActions.Length ? Settings.ClickActionMiddle : 1;
-            int ai = Array.IndexOf(_advOptions, Settings.RemindAdvanceMinutes);
-            _cboAdv.SelectedIndex = ai >= 0 ? ai : 0;
-            _cbHotkey.Checked = Settings.HotkeyEnabled;
-            _lblFetch.Text = FetchStateText();
-        }
-
         private static string FetchStateText()
         {
             return Settings.HolidaysFetchedAt.Length > 0 ? "上次更新：" + Settings.HolidaysFetchedAt : "尚未更新（离线时使用缓存/内置规则）";
         }
 
-        private void SaveAndClose()
+        // ---------- 无边框窗：头部绘制 / 拖动 / 关闭 ----------
+
+        protected override void OnPaint(PaintEventArgs e)
         {
-            Settings.ShowSeconds = _cbSeconds.Checked;
-            Settings.ShowWeekday = _cbWeekday.Checked;
-            Settings.ShowDateLine = _cbDateLine.Checked;
-            Settings.ShowLocalClock = _cbLocal.Checked;
-            Settings.CustomTimeFormat = _tbFormat.Text.Trim();
-            SettingsForm.TzItem mainTz = _cboMainTz.SelectedItem as SettingsForm.TzItem;
-            if (mainTz != null) Settings.MainTzId = mainTz.Id;
-            Settings.ShowSecondClock = _cbTz2.Checked;
-            SettingsForm.TzItem tz = _cboTz.SelectedItem as SettingsForm.TzItem;
-            if (tz != null)
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), Scale(10)))
+            using (Pen pen = new Pen(P.Border))
+                g.DrawPath(pen, p);
+            TextRenderer.DrawText(g, "中国时间 · 设置", _fHeader,
+                new Rectangle(Scale(20), 0, _navW - Scale(40), _headH), P.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (_closeHot)
+                using (SolidBrush b = new SolidBrush(P.Hover))
+                    g.FillPath(b, UiDraw.RoundedPath(_closeRect, Scale(6)));
+            TextRenderer.DrawText(g, "×", _fClose, _closeRect, _closeHot ? P.Text : P.Sub,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool hot = _closeRect.Contains(e.Location);
+            if (hot != _closeHot) { _closeHot = hot; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_closeHot) { _closeHot = false; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (_closeRect.Contains(e.Location)) { Close(); return; }
+            if (e.Y < _headH)
             {
-                Settings.SecondTzId = tz.Id;
-                if (_tbTzLabel.Text.Trim().Length > 0) Settings.SecondTzLabel = _tbTzLabel.Text.Trim();
-                else Settings.SecondTzLabel = tz.Label;
+                // 标题栏拖动（无边框窗）
+                ReleaseCapture();
+                SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
             }
-            Settings.ShowWeekNumbers = _cbWeekNum.Checked;
-            Settings.ThemeMode = _rbDark.Checked ? 2 : (_rbLight.Checked ? 1 : 0);
-            Settings.Accent = _accent;
-            Settings.AutoFetchHolidays = _cbAutoFetch.Checked;
-            if (_cboClickL.SelectedIndex >= 0) Settings.ClickActionLeft = _cboClickL.SelectedIndex;
-            if (_cboClickM.SelectedIndex >= 0) Settings.ClickActionMiddle = _cboClickM.SelectedIndex;
-            if (_cboAdv.SelectedIndex >= 0) Settings.RemindAdvanceMinutes = _advOptions[_cboAdv.SelectedIndex];
-            Settings.HotkeyEnabled = _cbHotkey.Checked;
-            Settings.Save();
-            ClockForm.SetAutoStart(_cbAutoStart.Checked);
-            if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-            Close();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape) { Close(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
     }
 
@@ -4238,6 +7165,14 @@ namespace ChinaClock
             DoubleBuffered = true;
 
             Settings.Load(); // 全局设置（settings.ini）
+            // 飞书同步（B10）UI 钩子：气泡走 ShowReminder（自动记录通知日志），
+            // 日程变更后重载缓存并刷新面板（面板开着时重开一次即生效）
+            FeishuSync.Notify = delegate(string title, string text) { ShowReminder(title, text); };
+            FeishuSync.ApplyUi = delegate
+            {
+                AgendaStore.Reload();
+                RefreshSettings();
+            };
             BuildMenu();
             _tip = new ToolTip { InitialDelay = 400, ReshowDelay = 1000, ShowAlways = true };
             UpdateTime();
@@ -4255,7 +7190,7 @@ namespace ChinaClock
                 if (!TaskbarLayout.PretendDock.HasValue) ReprobeAsync(false); // 失败自动重试/定期刷新
             };
             _bgTimer.Interval = 15000;
-            _bgTimer.Tick += delegate { SampleBackgroundAsync(); MaybeDailyFetch(); CheckReminders(); };
+            _bgTimer.Tick += delegate { SampleBackgroundAsync(); MaybeDailyFetch(); CheckReminders(); FeishuSync.MaybePoll(this); };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -4542,6 +7477,7 @@ namespace ChinaClock
         // C2：设置窗（非模态单例——模态会卡住 UI 线程上的秒级时钟刷新）
         private void ShowSettings()
         {
+            HideTip(); // 设置窗盖住时钟上方区域，先收掉悬停提示避免叠在设置窗上
             if (_settings == null || _settings.IsDisposed)
             {
                 _settings = new SettingsForm(this);
@@ -4554,6 +7490,13 @@ namespace ChinaClock
         }
 
         // ---- 定位：找到系统时钟并覆盖 ----
+
+        // 供设置窗「时钟」页调用：重新对位覆盖窗并重探任务栏（原右键菜单「重新校准位置」）
+        internal void Recalibrate()
+        {
+            FitToNativeClock(Rectangle.Empty);
+            ReprobeAsync(true);
+        }
 
         // r 为空时使用缓存位置或几何估算
         private void FitToNativeClock(Rectangle r)
@@ -5001,6 +7944,13 @@ namespace ChinaClock
             _tip.SetToolTip(this, text);
         }
 
+        // 弹出菜单/面板/设置窗前收掉悬停提示：这些弹层都盖在时钟上方区域，
+        // tooltip 不主动隐藏时会叠在其上互相遮挡
+        private void HideTip()
+        {
+            if (_tip != null) _tip.Hide(this);
+        }
+
         private string BuildTipText(DateTime now)
         {
             CalendarData.DayInfo di = CalendarData.Get(now);
@@ -5140,6 +8090,7 @@ namespace ChinaClock
             // 点击时钟的瞬间，面板可能先因"失焦自动关闭"关掉、随后本点击又把它
             // 重新打开，导致看起来永远关不掉；忽略紧随关闭之后的这次点击。
             if ((DateTime.Now - _panelClosedAt).TotalMilliseconds < 600) return;
+            HideTip(); // 面板盖住时钟上方区域，先收掉悬停提示避免叠在面板上
             _panel = new CalendarPanel();
             _panel.FormClosed += delegate { _panelClosedAt = DateTime.Now; };
             _panel.Show();
@@ -5160,22 +8111,7 @@ namespace ChinaClock
             var miPanel = new ToolStripMenuItem("打开日历面板");
             miPanel.Click += delegate { TogglePanel(); };
 
-            _miAutoStart = new ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = IsAutoStart() };
-            _miAutoStart.Click += delegate { SetAutoStart(_miAutoStart.Checked); };
-
-            var miHoliday = new ToolStripMenuItem("打开节假日配置");
-            miHoliday.Click += delegate
-            {
-                CalendarData.EnsureOverrideFile();
-                try { Process.Start("notepad.exe", CalendarData.OverrideFilePath); }
-                catch (Exception ex)
-                {
-                    MessageBox.Show("打开配置失败：" + ex.Message, "中国时间",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-            };
-
-            // A6：直跳 Windows 日期时间设置（ElevenClock 同款入口）
+            // A6：直跳 Windows 日期时间设置（ElevenClock 同款入口；设置窗「时钟」页也有同款行）
             var miTimeSettings = new ToolStripMenuItem("打开系统时间设置");
             miTimeSettings.Click += delegate
             {
@@ -5183,23 +8119,24 @@ namespace ChinaClock
                 catch { try { Process.Start("control", "timedate.cpl"); } catch { } }
             };
 
-            var miFit = new ToolStripMenuItem("重新校准位置");
-            miFit.Click += delegate { FitToNativeClock(Rectangle.Empty); ReprobeAsync(true); };
+            _miAutoStart = new ToolStripMenuItem("开机自启") { CheckOnClick = true, Checked = IsAutoStart() };
+            _miAutoStart.Click += delegate { SetAutoStart(_miAutoStart.Checked); };
 
             var miExit = new ToolStripMenuItem("退出（恢复系统时钟）");
             miExit.Click += delegate { Close(); };
 
             var menu = new ContextMenuStrip();
             menu.Items.Add(miSettings);
-            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miPanel);
-            menu.Items.Add(miHoliday);
             menu.Items.Add(miTimeSettings);
             menu.Items.Add(_miAutoStart);
-            menu.Items.Add(miFit);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miExit);
+            // 精简：节假日配置与日程管理在设置窗（结构化弹窗编辑），重新校准位置在设置窗「时钟」页
             ContextMenuStrip = menu;
+            // 菜单弹出（右键/Shift+F10）前收掉悬停提示：tooltip 不会随弹层自动隐藏，
+            // 会一直叠在菜单文字上（提示气泡与菜单互相遮挡）
+            menu.Opened += delegate { HideTip(); };
         }
 
         // ---- 开机自启（HKCU Run，无需管理员）----
