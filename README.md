@@ -94,7 +94,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
   TaskbarChinaClock.cs
 ```
 
-内置 66 项历法/黄历/停靠几何/时钟名匹配自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+内置 73 项历法/黄历/停靠几何/时钟名匹配自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
 另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
 另有无鼠标视觉验证入口：`--show-panel` / `--settings` / `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片），
 以及调试入口 `--pretend-dock:left|top|right`（强制按指定停靠边定位，无需真的挪任务栏）。

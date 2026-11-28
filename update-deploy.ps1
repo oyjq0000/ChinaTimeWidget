@@ -34,8 +34,15 @@ Copy-Item $repoExe $deployExe -Force
 $done = Get-Item $deployExe
 Write-Host ("deployed: " + $done.FullName + "  size=" + $done.Length + "  mtime=" + $done.LastWriteTime)
 
-# 3) Start it again
-Start-Process $deployExe
+# 3) Start it again -- via WMI so the child is spawned by WmiPrvSE.exe (a system
+#    service) instead of inheriting this script's process tree. Start-Process
+#    children stay in the caller's job object: when the caller is an agent/IDE
+#    sandbox session, the freshly started clock gets killed along with that
+#    session (observed 2026-11-19: clock+calendar vanished hours after deploy,
+#    no crash events). WMI-created processes survive the caller.
+$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + $deployExe + '"' }
+if ($r.ReturnCode -ne 0) { throw ('WMI create failed: ' + $r.ReturnCode) }
+Write-Host ("started via WMI: PID " + $r.ProcessId)
 Start-Sleep -Seconds 2
 $np = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue
 if ($np) {

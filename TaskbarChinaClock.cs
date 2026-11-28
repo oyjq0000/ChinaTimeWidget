@@ -240,15 +240,31 @@ namespace ChinaClock
             Check(lines, ref fails, "时钟名 zh-CN Win10（系统时钟前缀）", ClockForm.TimeNameRx.IsMatch("系统时钟, 17:22, ?2026/?11/?6"), "");
             Check(lines, ref fails, "时钟名 en-US Win10（System clock 前缀）", ClockForm.TimeNameRx.IsMatch("System clock, 17:22, 11/6/2026"), "");
             Check(lines, ref fails, "时钟名 en-US Win11（Clock 前缀）", ClockForm.TimeNameRx.IsMatch("Clock 4:18 AM\n11/6/2026"), "");
+            Check(lines, ref fails, "时钟名 zh-CN Win11（时钟前缀，切中文后图标重叠的回归用例）",
+                ClockForm.TimeNameRx.IsMatch("时钟 5:33 PM\n11/19/2026"), "");
+            Check(lines, ref fails, "时钟名 zh-TW Win11（時鐘前缀）", ClockForm.TimeNameRx.IsMatch("時鐘 5:33 PM\n2026/11/19"), "");
             Check(lines, ref fails, "时钟名排除 操作中心通知", !ClockForm.TimeNameRx.IsMatch("操作中心，2 个新通知"), "");
             Check(lines, ref fails, "时钟名排除 纯日期开头", !ClockForm.TimeNameRx.IsMatch("2026年11月6日"), "");
             Rectangle fLeft = TaskbarLayout.FitTarget(new Rectangle(6, 1000, 46, 60),
-                Rectangle.FromLTRB(0, 0, 58, 1080), DockEdge.Left, 120, 64);
+                Rectangle.FromLTRB(0, 0, 58, 1080), DockEdge.Left, 120, 64, false);
             Check(lines, ref fails, "覆盖定位 左侧=底锚+钳制", fLeft.Bottom <= 1079 && fLeft.Left >= 1, fLeft.ToString());
             Rectangle fBottom = TaskbarLayout.FitTarget(new Rectangle(1800, 1042, 100, 36),
-                Rectangle.FromLTRB(0, 1040, 1920, 1080), DockEdge.Bottom, 110, 36);
+                Rectangle.FromLTRB(0, 1040, 1920, 1080), DockEdge.Bottom, 110, 36, false);
             Check(lines, ref fails, "覆盖定位 底部=右锚+垂直居中",
                 fBottom.Right <= 1919 && Math.Abs((fBottom.Top + fBottom.Height / 2) - 1060) <= 2, fBottom.ToString());
+            // Win11 宽内容（秒+星期行）不再向左压托盘图标：左缘=原生钟左缘-4，其余向右扩
+            Rectangle trayB = Rectangle.FromLTRB(0, 1032, 1920, 1080);
+            Rectangle fWide = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 110, 40, false);
+            Check(lines, ref fails, "覆盖定位 Win11 宽内容=左缘钳制不压图标",
+                fWide.Left == 1803 && fWide.Right == 1913, fWide.ToString());
+            Rectangle fOver = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 129, 40, false);
+            Check(lines, ref fails, "覆盖定位 Win11 全宽放不下=回右锚", fOver.Left == 1751, fOver.ToString());
+            // 预算恰满（maxW=115）时左移必须成功——缩字号阈值与窗口留白不一致时会差 2px 掉进
+            // 右锚回退、压住音量按钮，此用例锁住该边界（见 FitToNativeClock 的 Pad 注释）
+            Rectangle fEdge = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 115, 40, false);
+            Check(lines, ref fails, "覆盖定位 Win11 恰满预算=左移成功不压音量", fEdge.Left == 1803 && fEdge.Right == 1918, fEdge.ToString());
+            Rectangle fW10 = TaskbarLayout.FitTarget(new Rectangle(1807, 1042, 69, 36), trayB, DockEdge.Bottom, 129, 40, true);
+            Check(lines, ref fails, "覆盖定位 Win10 宽内容=维持右锚（右侧是操作中心）", fW10.Left == 1751, fW10.ToString());
             DateTime nf; string nn;
             bool nfOk = CalendarData.NextFestival(new DateTime(2026, 11, 3), out nf, out nn);
             Check(lines, ref fails, "下一节日 2026-11-03 → 元旦", nfOk && nn == "元旦" && nf == new DateTime(2027, 1, 1),
@@ -1463,7 +1479,12 @@ namespace ChinaClock
 
         // 纯函数：覆盖窗目标位置。水平停靠=右锚+垂直居中（原逻辑，加边钳制）；
         // 垂直停靠=底锚+水平居中；均尽量钳制在任务栏矩形内。
-        public static Rectangle FitTarget(Rectangle r, Rectangle tray, DockEdge dock, int w, int h)
+        // Win11 水平停靠且内容比原生钟宽（秒+星期行远宽于原生钟槽位）时不再向左扩——
+        // 左邻就是音量/网络等托盘图标，实测压盖后图标只剩残臂（26200 zh-CN）；
+        // 改为左缘最多越过原生钟左缘 4px，其余宽度向右扩（盖时钟右侧的通知铃带），
+        // 全宽放不下（铃带也不够）时仍回右锚兜底。Win10 时钟右侧是操作中心按钮，
+        // 向右扩会盖掉它，维持原右锚行为。
+        public static Rectangle FitTarget(Rectangle r, Rectangle tray, DockEdge dock, int w, int h, bool win10Style)
         {
             if (dock == DockEdge.Left || dock == DockEdge.Right)
             {
@@ -1475,7 +1496,13 @@ namespace ChinaClock
             int right = Math.Min(r.Right + 4, tray.Right - 1);
             int y = r.Top + r.Height / 2 - h / 2;
             y = Math.Max(tray.Top + 1, Math.Min(y, tray.Bottom - h - 1));
-            return new Rectangle(right - w, y, w, h);
+            int left = right - w;
+            if (!win10Style && w > r.Width + 10 && left < r.Left - 4)
+            {
+                int shifted = r.Left - 4;
+                if (shifted + w <= tray.Right - 2) left = shifted;
+            }
+            return new Rectangle(left, y, w, h);
         }
     }
 
@@ -3208,14 +3235,18 @@ namespace ChinaClock
 
         private static readonly string[] Weekdays = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
         // 时钟元素的名字形态随系统版本/语言差异很大，不能锚定开头（internal 供自测回归）：
-        //   Win11 zh-CN / 早期 Win10：“17:22” “19:06:13 星期一”（时间开头）
+        //   Win11 zh-CN（时间格式仍为 en-US 区域）：“时钟 5:33 PM\n11/19/2026”（带本地化“时钟”前缀，
+        //     实测 26200 显示语言切中文后出现——此前只认“系统时钟”，导致 UIA 匹配失败、
+        //     永久退回几何兜底，覆盖窗压住音量/网络图标，正是“切中文后图标重叠”的根源）
+        //   Win11 zh-TW：“時鐘 …”同形态（未实测，按对称规则一并放行）
         //   Win11 en-US：“Clock 4:18 AM / 11/6/2026”（带本地化“Clock”前缀，实测 26200 en-US）
-        //   Win10 22H2 zh-CN：“系统时钟, 17:22, ?2026/?11/?6”（带本地化“系统时钟”前缀，
-        //     实测正是此前 UIA 匹配失败、永远退回几何兜底导致覆盖右偏的根源）
+        //   Win10 22H2 zh-CN：“系统时钟, 17:22, ?2026/?11/?6”（带“系统时钟”前缀）
         //   Win10 en-US：“System clock, 17:22, 11/6/2026”
-        // 故允许可选“Clock/System clock/系统时钟”标签和分隔符后接时间；纯日期/通知文本不匹配
+        //   早期 Win10 / 时间开头形态：“17:22” “19:06:13 星期一”
+        // 故允许可选“Clock/System clock/时钟/系統时钟(繁)/系统时钟”标签和分隔符后接时间；
+        // 纯日期/通知文本不匹配
         internal static readonly Regex TimeNameRx = new Regex(
-            @"^\s*(?:(?:system\s+)?clock|系统时钟)?\s*[,,;；]?\s*\d{1,2}:\d{2}",
+            @"^\s*(?:(?:system\s+)?clock|系统时钟|系統時鐘|时钟|時鐘)?\s*[,,;；]?\s*\d{1,2}:\d{2}",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // 日期行沿用系统短日期格式（与原时钟显示格式一致）
@@ -3518,27 +3549,39 @@ namespace ChinaClock
             if (r.IsEmpty || _trayRect.IsEmpty) return;
 
             bool vertical = _dock == DockEdge.Left || _dock == DockEdge.Right;
-            int maxW = vertical ? _trayRect.Width - 6 : int.MaxValue; // 侧边窄栏的可用宽度
+            // 侧边窄栏的可用宽度；Win11 水平停靠同样限宽——上限=原生钟左缘到屏幕右缘
+            // （内容过宽时向右扩盖铃带、不压左侧图标，见 FitTarget；放不下先缩字号/藏行）
+            int maxW;
+            if (vertical) maxW = _trayRect.Width - 6;
+            else if (!TaskbarLayout.Win10StyleTaskbar)
+                maxW = Math.Max(60, (_trayRect.Right - 2) - (r.Left - 4));
+            else maxW = int.MaxValue;
 
-            // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号
+            // F1：窄栏宽度自适应——放不下的行隐藏（时间行必须保留），仍超宽则缩字号。
+            // 缩字号/藏行的宽度阈值留白必须与下方 w 的 +16 完全一致：FitTarget 左移钳制的
+            // 容纳上限恰为 maxW（=屏幕右缘-2 减 原生钟左缘-4），若阈值用更小的 +14，
+            // 末轮字号可能比预算宽 2px，左移被拒回退右锚，正好压住音量按钮
+            // （实测 26200 zh-CN：s1=100 时 114≤115 过检 → w=116 被拒 → 左缘 1764 压音量）。
+            const int Pad = 16;
+            int h = r.Height + 4;
+            if (!vertical) h = Math.Min(h, _trayRect.Height - 2); // Win11 原生钟矩形=任务栏全高，+4 会顶出屏幕下缘
             _hideDate = _hideTz = false;
             _fontScale = 1f;
-            RecalcFonts(r.Height + 4, 1f);
+            RecalcFonts(h, 1f);
             Size s1 = TextRenderer.MeasureText(_timeText, _f1);
-            while (s1.Width + 14 > maxW && _fontScale > 0.55f)
+            while (s1.Width + Pad > maxW && _fontScale > 0.55f)
             {
                 _fontScale = Math.Max(0.55f, _fontScale - 0.08f);
-                RecalcFonts(r.Height + 4, _fontScale);
+                RecalcFonts(h, _fontScale);
                 s1 = TextRenderer.MeasureText(_timeText, _f1);
             }
             Size s2 = TextRenderer.MeasureText(_dateText, _f2);
             Size s4 = TextRenderer.MeasureText(_tzText, _f3);
-            if (_dateText.Length > 0 && s2.Width + 14 > maxW) _hideDate = true;
-            if (_tzText.Length > 0 && s4.Width + 14 > maxW) _hideTz = true;
+            if (_dateText.Length > 0 && s2.Width + Pad > maxW) _hideDate = true;
+            if (_tzText.Length > 0 && s4.Width + Pad > maxW) _hideTz = true;
 
             int w = Math.Max(r.Width + 10,
-                Math.Max(Math.Max(s1.Width, _hideDate ? 0 : s2.Width), _hideTz ? 0 : s4.Width) + 16);
-            int h = r.Height + 4;
+                Math.Max(Math.Max(s1.Width, _hideDate ? 0 : s2.Width), _hideTz ? 0 : s4.Width) + Pad);
             if (vertical)
             {
                 // 侧边栏有多行叠放时按需加高（钳在任务栏内）
@@ -3550,7 +3593,7 @@ namespace ChinaClock
                 h = Math.Max(h, Math.Min(total + 4, _trayRect.Height - 8));
             }
 
-            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h);
+            var target = TaskbarLayout.FitTarget(r, _trayRect, _dock, w, h, TaskbarLayout.Win10StyleTaskbar);
             if (Bounds != target) { Bounds = target; Invalidate(); }
             if (IsHandleCreated) AssertTopmost();
         }
