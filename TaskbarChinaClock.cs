@@ -7213,6 +7213,27 @@ namespace ChinaClock
                 if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
                 Retheme();
             };
+
+            // MCP 接入（本地 AI 读/写日程，面向开发者）：bridge 是独立 stdio 小程序，由 AI 宿主
+            // 拉起，直读/原子写 agenda.txt；本程序 15 秒内自动感知外部改动（见 README「MCP 接入」）。
+            // 此处只提供一键复制接入配置——无需本程序放行任何权限
+            RoundButton mcp = NewButton("复制接入配置", Scale(116), false);
+            AddRow("MCP 接入（本地 AI）", "复制 mcpServers 配置 JSON，粘贴到 ZCode/Claude Desktop/Cursor 即可让 AI 读写日程", mcp, false);
+            mcp.Click += delegate
+            {
+                try
+                {
+                    string bridge = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ChinaClockMcpBridge.exe");
+                    bool has = File.Exists(bridge);
+                    string cmd = (has ? bridge : "D:/path/to/ChinaClockMcpBridge.exe").Replace("\\", "/");
+                    Clipboard.SetText("{\"mcpServers\":{\"china-clock\":{\"command\":\"" + cmd + "\",\"args\":[]}}}");
+                    MessageBox.Show(has
+                        ? "已复制接入配置 JSON。\n\n粘贴到 AI 宿主的 MCP 配置（mcpServers）并重启宿主，\n即可对 AI 说「看看我这周有什么日程」。\n\nbridge 路径：" + bridge
+                        : "已复制接入配置 JSON（其中 bridge 路径是占位符）。\n\n未在本程序目录找到 ChinaClockMcpBridge.exe——\n请按 README 编译后与本程序放同一目录，再重新复制。",
+                        "中国时间");
+                }
+                catch (Exception ex) { MessageBox.Show("复制失败：" + ex.Message, "中国时间"); }
+            };
         }
 
         // ---------- 即时保存 ----------

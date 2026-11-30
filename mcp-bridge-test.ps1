@@ -112,6 +112,38 @@ Check '坏 JSON → -32700' ($r.Contains('-32700')) $r
 $r = Wait-Line
 Check '坏 JSON 后服务继续(id=10 ping)' ($r -match '"id":10') $r
 
+# ---- 写侧（M2）stdio 全链路：add → 落盘 → 去重 → dry_run → update → delete ----
+$tomorrow = (Get-Date).Date.AddDays(1).ToString('yyyy-MM-dd')
+Send-Raw ('{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"agenda_add","arguments":{"date":"' + $tomorrow + '","text":"AI写入的评审","time":"15:00"}}}')
+$r = Wait-Line
+Check ("agenda_add stdio 写入(" + $tomorrow + ")") ($r.Contains('"isError":false') -and $r.Contains('ref=' + $tomorrow + '|15:00 AI写入的评审')) $r
+$onDisk = [IO.File]::ReadAllLines((Join-Path $tmp 'agenda.txt'))
+Check 'agenda_add 落盘 canonical 行' ($onDisk -contains ($tomorrow + '|15:00 AI写入的评审')) ($onDisk -join ';')
+
+Send-Raw ('{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"agenda_add","arguments":{"date":"' + $tomorrow + '","text":"AI写入的评审","time":"15:00"}}}')
+$r = Wait-Line
+Check 'agenda_add stdio 语义去重 → isError' ($r.Contains('"isError":true') -and $r.Contains('已存在语义相同')) $r
+
+Send-Raw ('{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"agenda_add","arguments":{"date":"' + $tomorrow + '","text":"预览不落盘","dry_run":true}}}')
+$r = Wait-Line
+Check 'agenda_add stdio dry_run' ($r.Contains('"isError":false') -and $r.Contains('未写入')) $r
+
+Send-Raw ('{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"agenda_update","arguments":{"ref":"' + $tomorrow + '|15:00 AI写入的评审","time":"16:30"}}}')
+$r = Wait-Line
+Check 'agenda_update stdio 改时间' ($r.Contains('已更新') -and ($r.Contains('新行：' + $tomorrow + '|16:30 AI写入的评审') -or $r.Contains('新行:' + $tomorrow + '|16:30 AI写入的评审'))) $r
+
+Send-Raw ('{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"agenda_delete","arguments":{"ref":"' + $tomorrow + '|16:30 AI写入的评审"}}}')
+$r = Wait-Line
+Check 'agenda_delete stdio 按 ref 删' ($r.Contains('"isError":false') -and $r.Contains('已删除 1 条')) $r
+
+Send-Raw ('{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"agenda_delete","arguments":{"ref":"' + $tomorrow + '|16:30 AI写入的评审"}}}')
+$r = Wait-Line
+Check 'agenda_delete stdio 再删 → isError' ($r.Contains('"isError":true') -and $r.Contains('未找到该行')) $r
+
+Send-Raw '{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"agenda_add","arguments":{"date":"2027-03-05","text":"含|竖线"}}}'
+$r = Wait-Line
+Check 'agenda_add stdio 拒绝含 | 内容' ($r.Contains('"isError":true') -and $r.Contains('不能包含')) $r
+
 # ---- 6. EOF：关 stdin → 进程退出码 0 ----
 $p.StandardInput.Close()
 $p.WaitForExit(5000) | Out-Null

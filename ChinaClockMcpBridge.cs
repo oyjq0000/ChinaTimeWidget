@@ -585,6 +585,72 @@ internal static class Program
 
         // 时间前缀正文（与主程序 LineText 对称）
         public static string LineText(Item it) { return it.Time != null ? it.Time + " " + it.Text : it.Text; }
+
+        // ============================ 写侧（M2）============================
+
+        // 单条 → 规范行（镜像主程序 AgendaStore.BuildLine：倒数→每年(农历在前)→一次性；
+        // 月/日 00 补位；提前 N 前缀；时间前缀保持解析值）
+        public static string BuildLine(Item it)
+        {
+            string datePart;
+            if (it.Countdown) datePart = "倒数 " + it.Date.ToString("yyyy-MM-dd");
+            else if (it.Yearly)
+                datePart = (it.LunarMonth > 0 ? "农历 " : "每年 ")
+                    + (it.LunarMonth > 0 ? it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
+                                         : it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"));
+            else
+                datePart = it.IsMultiDay
+                    ? it.Date.ToString("yyyy-MM-dd") + " " + it.EndDate.ToString("yyyy-MM-dd")
+                    : it.Date.ToString("yyyy-MM-dd");
+            if (it.AdvanceDays > 0) datePart = "提前 " + it.AdvanceDays + " " + datePart;
+            return datePart + "|" + LineText(it);
+        }
+
+        // 去重身份：语义相同即重复（别名/补位差异不算新日程）；AdvanceDays 参与身份
+        // （提醒策略不同）；Time/Text 原文参与（大小写敏感——与主程序逐字去重口径一致）
+        public static string Identity(Item it)
+        {
+            var sb = new StringBuilder();
+            if (it.Countdown) sb.Append("cd:").Append(it.Date.ToString("yyyy-MM-dd"));
+            else if (it.LunarMonth > 0) sb.Append("lu:").Append(it.LunarMonth).Append('-').Append(it.LunarDay);
+            else if (it.SolarMonth > 0) sb.Append("yr:").Append(it.SolarMonth).Append('-').Append(it.SolarDay);
+            else sb.Append("on:").Append(it.Date.ToString("yyyy-MM-dd")).Append('~')
+                   .Append(it.IsMultiDay ? it.EndDate.ToString("yyyy-MM-dd") : "");
+            sb.Append('|').Append(it.Time ?? "").Append('|').Append(it.Text).Append('|').Append(it.AdvanceDays);
+            return sb.ToString();
+        }
+
+        // 原始行读取（保留注释/空行——写操作只动目标行）
+        public static List<string> ReadRawLines()
+        {
+            try { return new List<string>(File.ReadAllLines(AgendaPath())); }
+            catch { return new List<string>(); }
+        }
+
+        // 原子写：同目录临时文件 + File.Replace；POSIX/特殊文件系统上 Replace 不支持时
+        // 回退覆盖拷贝（非原子，可接受——单用户桌面，主程序读侧容忍半态行：坏行跳过）
+        public static void WriteRawLines(List<string> lines)
+        {
+            string path = AgendaPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string tmp = path + ".mcp-tmp";
+            File.WriteAllLines(tmp, lines.ToArray(), new UTF8Encoding(false));
+            try { File.Replace(tmp, path, null); }
+            catch (PlatformNotSupportedException) { File.Copy(tmp, path, true); File.Delete(tmp); }
+            catch (IOException) { File.Copy(tmp, path, true); File.Delete(tmp); }
+        }
+
+        // 新文件表头（镜像主程序 EnsureFile 注释）
+        public static readonly string[] FreshFileHeader = {
+            "# 日程备忘（每行一条）：",
+            "#   2026-11-05|提交周报        一次性日程",
+            "#   每年 05-20|结婚纪念日      公历每年重复",
+            "#   农历 08-15|妈妈生日        农历每年重复",
+            "#   倒数 2027-06-07|高考       倒数日（卡片/清单显示倒计时，当天弹提醒）",
+            "#   2026-01-01 2026-01-05|出差 跨天日程（区间内每天显示，可带时间提醒）",
+            "#   提前 3 2027-06-07|高考     提前 3 天弹提醒（也可加在 倒数/每年 前面）",
+            "# 内容开头可带时间：2026-11-05|15:00 例会 → 当天 15:00 弹提醒",
+        };
     }
 
     // ============================ MCP 工具（M1 读侧三个）============================
@@ -608,7 +674,40 @@ internal static class Program
             "},\"required\":[\"query\"]}}," +
             "{" +
             "\"name\":\"agenda_next\"," +
-            "\"description\":\"下一条未开始的日程（今天带时间且时间已过的不算，全天条目今天即算）。倒数日不参与本工具。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}" +
+            "\"description\":\"下一条未开始的日程（今天带时间且时间已过的不算，全天条目今天即算）。倒数日不参与本工具。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}," +
+            "{" +
+            "\"name\":\"agenda_add\"," +
+            "\"description\":\"新增日程/倒数日到 ChinaClock。语义重复（同日期+同时间+同内容）会拒绝并返回现有条目 ref；dry_run=true 只预览规范行不写入。写入后主程序 15 秒内自动感知并参与提醒。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"date\":{\"type\":\"string\",\"description\":\"日期 yyyy-MM-dd（必填）；倒数日=目标日\"}," +
+            "\"text\":{\"type\":\"string\",\"description\":\"内容（必填），不可含 | 或换行；提醒时刻请用 time 参数\"}," +
+            "\"time\":{\"type\":\"string\",\"description\":\"提醒时刻 HH:mm（可选），如 15:00\"}," +
+            "\"end_date\":{\"type\":\"string\",\"description\":\"结束日期 yyyy-MM-dd（可选，跨天日程）；传与 date 相同值=单日\"}," +
+            "\"recurrence\":{\"type\":\"string\",\"enum\":[\"none\",\"solar_yearly\",\"lunar_yearly\"],\"description\":\"重复：none=一次性（默认），solar_yearly=公历每年，lunar_yearly=农历每年\"}," +
+            "\"countdown\":{\"type\":\"boolean\",\"description\":\"true=倒数日（目标日弹提醒+显示倒计时），与 recurrence 互斥\"}," +
+            "\"advance_days\":{\"type\":\"integer\",\"description\":\"提前 N 天提醒 1~30（可选，0=无）\"}," +
+            "\"dry_run\":{\"type\":\"boolean\",\"description\":\"true=只返回将写入的规范行，不落盘\"}" +
+            "},\"required\":[\"date\",\"text\"]}}," +
+            "{" +
+            "\"name\":\"agenda_delete\"," +
+            "\"description\":\"删除日程。优先用 ref（读侧工具返回的原始行）精确定位；或用 query 关键词——命中多条时拒绝并列出候选。同内容重复行一并移除。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"ref\":{\"type\":\"string\",\"description\":\"agenda.txt 原始行（来自读侧工具的 ref 字段）\"}," +
+            "\"query\":{\"type\":\"string\",\"description\":\"内容关键词（仅命中 1 条时执行）\"}," +
+            "\"dry_run\":{\"type\":\"boolean\",\"description\":\"true=只返回将删除的行，不落盘\"}" +
+            "}}}," +
+            "{" +
+            "\"name\":\"agenda_update\"," +
+            "\"description\":\"修改日程：先用 ref 或唯一命中的 query 定位，再传入要改的字段（未传字段保持不变）。改后若与另一条语义重复会拒绝。time 传空串清除时间；advance_days 传 0 清除提前提醒；跨天改单日传 end_date=date；yearly/lunar 转 recurrence=none 时需给 date。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"ref\":{\"type\":\"string\",\"description\":\"agenda.txt 原始行（来自读侧工具）\"}," +
+            "\"query\":{\"type\":\"string\",\"description\":\"内容关键词（仅命中 1 条时执行）\"}," +
+            "\"date\":{\"type\":\"string\",\"description\":\"新日期 yyyy-MM-dd\"}," +
+            "\"time\":{\"type\":\"string\",\"description\":\"新提醒时刻 HH:mm；空串=清除\"}," +
+            "\"text\":{\"type\":\"string\",\"description\":\"新内容，不可含 | 或换行\"}," +
+            "\"end_date\":{\"type\":\"string\",\"description\":\"新结束日期 yyyy-MM-dd（跨天）\"}," +
+            "\"recurrence\":{\"type\":\"string\",\"enum\":[\"none\",\"solar_yearly\",\"lunar_yearly\"],\"description\":\"新重复规则\"}," +
+            "\"countdown\":{\"type\":\"boolean\",\"description\":\"true=改为倒数日（与 recurrence 互斥）\"}," +
+            "\"advance_days\":{\"type\":\"integer\",\"description\":\"提前 N 天 1~30；0=清除\"}," +
+            "\"dry_run\":{\"type\":\"boolean\",\"description\":\"true=只返回新旧行对照，不落盘\"}" +
+            "}}}" +
             "]";
 
         public static object Descriptors()
@@ -630,7 +729,10 @@ internal static class Program
                 if (name == "agenda_list") text = ToolList(args, out err);
                 else if (name == "agenda_search") text = ToolSearch(args, out err);
                 else if (name == "agenda_next") text = ToolNext();
-                else { text = "未知工具：" + (name ?? "(null)") + "。可用工具：agenda_list / agenda_search / agenda_next"; err = true; }
+                else if (name == "agenda_add") text = ToolAdd(args, out err);
+                else if (name == "agenda_delete") text = ToolDelete(args, out err);
+                else if (name == "agenda_update") text = ToolUpdate(args, out err);
+                else { text = "未知工具：" + (name ?? "(null)") + "。可用工具：agenda_list / agenda_search / agenda_next / agenda_add / agenda_delete / agenda_update"; err = true; }
             }
             catch (Exception ex)
             {
@@ -835,6 +937,307 @@ internal static class Program
             sb.Append("。");
             return sb.ToString();
         }
+
+        // ============================ 写侧（M2）============================
+        // 全部写操作走：参数校验 → 规范行 → 语义去重 → 原子写。输入错误一律 err=true 的
+        // 可读文本（调用方 AI 自行修正），成功返回 ref 供后续 update/delete。
+
+        private static readonly Regex TimeArgRx = new Regex("^(\\d{1,2}):(\\d{2})$", RegexOptions.Compiled);
+
+        // 必填日期
+        private static bool NeedDate(Dictionary<string, object> args, string key, ref DateTime val, out string err)
+        {
+            err = null;
+            string s = Json.Str(args, key);
+            if (string.IsNullOrEmpty(s)) { err = "参数错误：" + key + " 必填，格式 yyyy-MM-dd（如 2026-12-01）。不接受自然语言日期。"; return false; }
+            DateTime d;
+            if (!DateTime.TryParseExact(s.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d))
+            {
+                err = "参数错误：" + key + " 需为 yyyy-MM-dd 格式，收到 \"" + s + "\"。不接受自然语言日期。";
+                return false;
+            }
+            val = d;
+            return true;
+        }
+
+        // 内容：必填、无 |、无换行、长度上限 200
+        private static bool NeedText(Dictionary<string, object> args, string key, string fallback, out string val, out string err)
+        {
+            err = null;
+            string s = Json.Str(args, key);
+            if (s == null) { val = fallback; return true; }        // update 未传 → 继承旧值
+            s = s.Trim();
+            if (s.Length == 0 && fallback == null) { err = "参数错误：" + key + " 必填（日程内容）。"; val = null; return false; }
+            if (s.IndexOf('|') >= 0 || s.IndexOf('\n') >= 0 || s.IndexOf('\r') >= 0)
+            {
+                err = "参数错误：" + key + " 不能包含 | 或换行（agenda.txt 以 | 分隔日期与内容，一行一条）。";
+                val = null; return false;
+            }
+            if (s.Length > 200) { err = "参数错误：" + key + " 过长（上限 200 字符）。"; val = null; return false; }
+            if (s.Length == 0) { val = ""; return true; }          // 空串仅用于 update 清除 time（见 TimeArg）
+            val = s;
+            return true;
+        }
+
+        // HH:mm（规范化两位；空串=清除）
+        private static bool TimeArg(Dictionary<string, object> args, string fallback, out string val, out string err)
+        {
+            err = null;
+            string s = Json.Str(args, "time");
+            if (s == null) { val = fallback; return true; }        // 未传 → 继承
+            s = s.Trim();
+            if (s.Length == 0) { val = null; return true; }        // 显式空串 → 清除
+            Match m = TimeArgRx.Match(s);
+            int hh, mm;
+            if (!m.Success || !int.TryParse(m.Groups[1].Value, out hh) || !int.TryParse(m.Groups[2].Value, out mm)
+                || hh > 23 || mm > 59)
+            {
+                err = "参数错误：time 需为 HH:mm 24 小时制（如 09:30 / 15:00），收到 \"" + s + "\"。";
+                val = null; return false;
+            }
+            val = hh.ToString("00") + ":" + mm.ToString("00");
+            return true;
+        }
+
+        // advance_days：1~30；0=清除；缺省=继承
+        private static bool AdvanceArg(Dictionary<string, object> args, int fallback, out int val, out string err)
+        {
+            err = null;
+            object o = Json.Val(args, "advance_days");
+            if (o == null) { val = fallback; return true; }
+            double d = o is double ? (double)o : -1;
+            if (d < 0 || d > 30 || d != Math.Floor(d)) { err = "参数错误：advance_days 需为 0~30 的整数（0=清除提前提醒）。"; val = 0; return false; }
+            val = (int)d;
+            return true;
+        }
+
+        // recurrence/countdown → 条目形态字段（更新基项）
+        private static bool ShapeArg(Dictionary<string, object> args, AgendaCore.Item it, bool hasDate, out string err)
+        {
+            err = null;
+            string rec = Json.Str(args, "recurrence");
+            object cdO = Json.Val(args, "countdown");
+            bool cdGiven = cdO is bool;
+            bool cd = cdGiven && (bool)cdO;
+
+            if (cd && rec != null && rec != "none")
+            { err = "参数错误：countdown 与 recurrence 互斥（倒数日本身就是一次性目标日）。"; return false; }
+            if (rec != null && rec != "none" && rec != "solar_yearly" && rec != "lunar_yearly")
+            { err = "参数错误：recurrence 只支持 none/solar_yearly/lunar_yearly，收到 \"" + rec + "\"。"; return false; }
+
+            // 应用 countdown
+            if (cdGiven) it.Countdown = cd;
+            if (it.Countdown) { it.LunarMonth = it.SolarMonth = -1; it.EndDate = DateTime.MinValue; return true; }
+
+            // 应用 recurrence
+            string eff = rec;
+            if (eff == null) eff = it.LunarMonth > 0 ? "lunar_yearly" : (it.SolarMonth > 0 ? "solar_yearly" : "none");
+            if (eff == "none")
+            {
+                bool wasRecurring = it.LunarMonth > 0 || it.SolarMonth > 0 || it.Countdown;
+                if (wasRecurring && !hasDate)
+                { err = "参数错误：从每年/农历/倒数转为一次性日程需同时提供 date（重复条目无具体日期可继承）。"; return false; }
+                it.LunarMonth = it.SolarMonth = -1;
+            }
+            else if (eff == "solar_yearly")
+            {
+                if (!hasDate && it.SolarMonth <= 0)
+                { err = "参数错误：solar_yearly 需提供 date（取其月/日）。"; return false; }
+                if (hasDate) { it.SolarMonth = it.Date.Month; it.SolarDay = it.Date.Day; }
+                it.LunarMonth = -1; it.Countdown = false;
+            }
+            else // lunar_yearly
+            {
+                if (!hasDate && it.LunarMonth <= 0)
+                { err = "参数错误：lunar_yearly 需提供 date（按其公历日期换算当年农历月/日）。"; return false; }
+                if (hasDate)
+                {
+                    int ly, lm, ld; bool leap;
+                    AgendaCore.LunarOf(it.Date, out ly, out lm, out leap, out ld);
+                    if (leap) { err = "参数错误：date 落在闰月，农历每年条目不支持闰月（闰月当天不匹配）。"; return false; }
+                    it.LunarMonth = lm; it.LunarDay = ld;
+                }
+                it.SolarMonth = -1; it.Countdown = false;
+            }
+            return true;
+        }
+
+        // end_date（可选；仅一次性形态有意义；countdown/yearly 给 end_date 报错）
+        private static bool EndDateArg(Dictionary<string, object> args, AgendaCore.Item it, out string err)
+        {
+            err = null;
+            string s = Json.Str(args, "end_date");
+            if (s == null || s.Trim().Length == 0) { if (it.EndDate == DateTime.MinValue) return true; }
+            DateTime d;
+            if (!DateTime.TryParseExact((s ?? "").Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d))
+            { err = "参数错误：end_date 需为 yyyy-MM-dd（传与 date 相同值表示单日）。"; return false; }
+            if (it.Countdown || it.Yearly) { err = "参数错误：end_date 仅用于一次性/跨天日程。"; return false; }
+            if (d < it.Date) { err = "参数错误：end_date(" + d.ToString("yyyy-MM-dd") + ") 早于 date。"; return false; }
+            it.EndDate = d;
+            return true;
+        }
+
+        // ref / query → 定位原始行（Trim 精确匹配 ref；query 仅唯一命中时通过）。
+        // 返回 null 表示已通过 err 返回失败原因；命中多条时 errText 带候选清单
+        private static List<string> ResolveTargets(Dictionary<string, object> args, List<string> raw, out string err)
+        {
+            err = null;
+            string reft = Json.Str(args, "ref");
+            string query = Json.Str(args, "query");
+            if (!string.IsNullOrEmpty(reft) && !string.IsNullOrEmpty(query))
+            { err = "参数错误：ref 与 query 二选一（ref 精确、query 模糊）。"; return null; }
+            if (string.IsNullOrEmpty(reft) && string.IsNullOrEmpty(query))
+            { err = "参数错误：需要 ref（读侧工具返回的原始行）或 query（内容关键词）。"; return null; }
+
+            if (!string.IsNullOrEmpty(reft))
+            {
+                string key = reft.Trim();
+                List<string> hits = raw.FindAll(delegate(string l) { return l.Trim() == key; });
+                if (hits.Count == 0)
+                { err = "未找到该行（可能已被删除或改动）。当前相近行可用 agenda_list / agenda_search 重新获取。"; return null; }
+                return hits;
+            }
+            // query：在解析后的条目里按内容找（含倒数日）
+            List<AgendaCore.Item> items = AgendaCore.LoadAll();
+            string q = query.Trim();
+            List<AgendaCore.Item> cand = items.FindAll(delegate(AgendaCore.Item it2) { return it2.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0; });
+            if (cand.Count == 0) { err = "无匹配日程：\"" + q + "\"。"; return null; }
+            if (cand.Count > 1)
+            {
+                var sb = new StringBuilder("query 命中 ").Append(cand.Count).Append(" 条，为防误删请改用 ref 精确定位其一：");
+                sb.AppendLine();
+                foreach (AgendaCore.Item it2 in cand) sb.Append("- ref=").Append(it2.Raw).AppendLine();
+                err = sb.ToString();
+                return null;
+            }
+            string target = cand[0].Raw;
+            return raw.FindAll(delegate(string l) { return l.Trim() == target; });
+        }
+
+        // ---- agenda_add ----
+
+        private static string ToolAdd(Dictionary<string, object> args, out bool err)
+        {
+            err = false;
+            var it = new AgendaCore.Item();
+            string e;
+            if (!NeedDate(args, "date", ref it.Date, out e)) { err = true; return e; }
+            string text;
+            if (!NeedText(args, "text", null, out text, out e)) { err = true; return e; }
+            it.Text = text;
+            if (!TimeArg(args, null, out it.Time, out e)) { err = true; return e; }
+            if (!AdvanceArg(args, 0, out it.AdvanceDays, out e)) { err = true; return e; }
+            if (!ShapeArg(args, it, true, out e)) { err = true; return e; }
+            if (!EndDateArg(args, it, out e)) { err = true; return e; }
+            if (it.Text == null || it.Text.Length == 0) { err = true; return "参数错误：text 不能为空。"; }
+
+            string line = AgendaCore.BuildLine(it);
+            bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
+
+            // 语义去重（别名/补位差异视为同一条）
+            string id = AgendaCore.Identity(it);
+            foreach (AgendaCore.Item old in AgendaCore.LoadAll())
+            {
+                if (AgendaCore.Identity(old) == id)
+                {
+                    err = true;
+                    return "已存在语义相同的日程，未重复写入。\n现有条目 ref=" + old.Raw
+                        + "\n如需修改请用 agenda_update(ref=...)。";
+                }
+            }
+
+            if (dry) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
+
+            List<string> raw = AgendaCore.ReadRawLines();
+            bool fresh = raw.Count == 0;
+            if (fresh) raw.AddRange(AgendaCore.FreshFileHeader);
+            raw.Add(line);
+            AgendaCore.WriteRawLines(raw);
+            return "已写入。" + (fresh ? "（原文件不存在，已按格式规范新建）" : "")
+                + "\n行：" + line + "\nref=" + line
+                + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
+        }
+
+        // ---- agenda_delete ----
+
+        private static string ToolDelete(Dictionary<string, object> args, out bool err)
+        {
+            err = false;
+            List<string> raw = AgendaCore.ReadRawLines();
+            string e;
+            List<string> hits = ResolveTargets(args, raw, out e);
+            if (e != null) { err = true; return e; }
+            bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
+            string preview = string.Join("\n", hits.ToArray());
+
+            if (dry) return "dry_run 预览（未删除）：\n" + preview;
+            raw.RemoveAll(delegate(string l) { return hits.Contains(l.Trim()) || hits.Contains(l); });
+            AgendaCore.WriteRawLines(raw);
+            return "已删除 " + hits.Count + " 条：\n" + preview
+                + "\n主程序若在运行，15 秒内自动感知。";
+        }
+
+        // ---- agenda_update ----
+
+        private static string ToolUpdate(Dictionary<string, object> args, out bool err)
+        {
+            err = false;
+            List<string> raw = AgendaCore.ReadRawLines();
+            string e;
+            List<string> hits = ResolveTargets(args, raw, out e);
+            if (e != null) { err = true; return e; }
+            string oldLine = hits[0].Trim();
+
+            AgendaCore.Item old = AgendaCore.ParseLine(oldLine);
+            if (old == null) { err = true; return "定位行已无法解析（可能被手工改动），请用 agenda_list 重新获取。"; }
+
+            // 基于旧行构造新条目：显式参数覆盖，未传字段继承
+            var it = new AgendaCore.Item();
+            it.Date = old.Date; it.EndDate = old.EndDate;
+            it.LunarMonth = old.LunarMonth; it.LunarDay = old.LunarDay;
+            it.SolarMonth = old.SolarMonth; it.SolarDay = old.SolarDay;
+            it.Countdown = old.Countdown; it.AdvanceDays = old.AdvanceDays;
+            it.Text = old.Text; it.Time = old.Time;
+
+            bool hasDate = !string.IsNullOrEmpty(Json.Str(args, "date"));
+            if (hasDate && !NeedDate(args, "date", ref it.Date, out e)) { err = true; return e; }
+            if (it.Countdown || it.Yearly) it.EndDate = DateTime.MinValue; // 形态转换后旧区间失效，待 EndDateArg 重设
+            string text;
+            if (!NeedText(args, "text", old.Text, out text, out e)) { err = true; return e; }
+            if (text != null && text.Length > 0) it.Text = text;
+            if (!TimeArg(args, old.Time, out it.Time, out e)) { err = true; return e; }
+            if (!AdvanceArg(args, old.AdvanceDays, out it.AdvanceDays, out e)) { err = true; return e; }
+            if (!ShapeArg(args, it, hasDate, out e)) { err = true; return e; }
+            if (!EndDateArg(args, it, out e)) { err = true; return e; }
+            if (it.Text == null || it.Text.Length == 0) { err = true; return "参数错误：text 不能为空（空串仅用于清除 time）。"; }
+            if (!it.Countdown && !it.Yearly) { if (it.EndDate != DateTime.MinValue && it.EndDate < it.Date) it.EndDate = DateTime.MinValue; }
+
+            string newLine = AgendaCore.BuildLine(it);
+            bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
+
+            // 与“其他”条目的语义去重（自己除外）
+            string id = AgendaCore.Identity(it);
+            foreach (AgendaCore.Item other in AgendaCore.LoadAll())
+            {
+                if (other.Raw == oldLine) continue;
+                if (AgendaCore.Identity(other) == id)
+                { err = true; return "修改后与现有条目语义重复，未写入。\n现有条目 ref=" + other.Raw; }
+            }
+
+            if (dry) return "dry_run 预览（未写入）：\n旧行：" + oldLine + "\n新行：" + newLine;
+            if (newLine == oldLine) return "内容无变化（新行与旧行相同），未写入。";
+
+            bool replaced = false;
+            List<string> next = new List<string>();
+            foreach (string l in raw)
+            {
+                if (!replaced && hits.Contains(l)) { next.Add(newLine); replaced = true; continue; } // 重复行合并为一条
+                if (!hits.Contains(l)) next.Add(l);
+            }
+            AgendaCore.WriteRawLines(next);
+            return "已更新。\n旧行：" + oldLine + "\n新行：" + newLine + "\nref=" + newLine
+                + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
+        }
     }
 
     // ============================ bridge 自测 ============================
@@ -928,7 +1331,7 @@ internal static class Program
             Check(ref fails, "JSON 非法输入=null", Json.Parse("{\"a\":}") == null, "");
             Check(ref fails, "JSON 序列化往返", Serialize(Json.Parse("{\"k\":\"值\\n\"}")) == "{\"k\":\"值\\n\"}", "");
             Check(ref fails, "JSON 整数不带小数点", Serialize(Obj("id", 3.0)) == "{\"id\":3}", "");
-            Check(ref fails, "tools/list 字面量可解析且=3工具", ((List<object>)AgendaTools.Descriptors()).Count == 3, "");
+            Check(ref fails, "tools/list 字面量可解析且=6工具", ((List<object>)AgendaTools.Descriptors()).Count == 6, "");
 
             // ---- 数据目录环境变量覆盖 ----
             string tmp = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest");
@@ -960,6 +1363,69 @@ internal static class Program
             string badTool = AgendaTools.CallText("agenda_xxx", new Dictionary<string, object>());
             Check(ref fails, "未知工具 → 提示可用工具", badTool.Contains("可用工具"), "");
 
+            // ---- 写侧（M2）：add/去重/dry_run/update/delete/原子写 ----
+            File.WriteAllLines(Path.Combine(tmp, "agenda.txt"), new[]
+            {
+                "# 日程备忘",
+                "2026-12-01|15:00 发布评审",
+            });
+            string w1 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-01", "text", "发布 2.0", "time", "10:00"));
+            Check(ref fails, "add 写入成功返回规范行 ref", w1.Contains("已写入") && w1.Contains("ref=2027-03-01|10:00 发布 2.0"), w1);
+            string w2 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-01", "text", "发布 2.0", "time", "10:00"));
+            Check(ref fails, "add 语义去重拒绝并给出现有 ref", w2.Contains("已存在语义相同") && w2.Contains("ref=2027-03-01|10:00 发布 2.0"), w2);
+            File.AppendAllText(Path.Combine(tmp, "agenda.txt"), "\r\nyearly 05-20|15:00 别名重复\r\n");
+            string w3 = AgendaTools.CallText("agenda_add",
+                Multi("date", "2027-05-20", "text", "别名重复", "time", "15:00", "recurrence", "solar_yearly"));
+            Check(ref fails, "add 别名语义去重（英文别名=中文规范形）", w3.Contains("已存在语义相同"), w3);
+            string w4 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-05", "text", "预览不落盘", "dry_run", true));
+            Check(ref fails, "add dry_run 预览且不落盘", w4.Contains("未写入") && w4.Contains("2027-03-05|预览不落盘")
+                && !AgendaCore.ReadRawLines().Contains("2027-03-05|预览不落盘"), w4);
+            string w5 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-05", "text", "a|b"));
+            Check(ref fails, "add 拒绝含 | 内容", w5.Contains("不能包含 |"), w5);
+            string w6 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-05", "text", "x", "time", "25:00"));
+            Check(ref fails, "add 拒绝非法 time", w6.Contains("HH:mm"), w6);
+            string w7 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-05", "text", "x", "advance_days", 31.0));
+            Check(ref fails, "add 拒绝 advance_days>30", w7.Contains("0~30"), w7);
+            string w8 = AgendaTools.CallText("agenda_add", Multi("date", "2027-03-10", "end_date", "2027-03-08", "text", "x"));
+            Check(ref fails, "add 拒绝 end_date<date", w8.Contains("早于 date"), w8);
+            string w9 = AgendaTools.CallText("agenda_add",
+                Multi("date", "2027-03-05", "text", "x", "countdown", true, "recurrence", "solar_yearly"));
+            Check(ref fails, "add 拒绝 countdown+recurrence 互斥", w9.Contains("互斥"), w9);
+            string w10 = AgendaTools.CallText("agenda_add", Multi("date", "2028-06-07", "text", "AI倒数", "countdown", true));
+            Check(ref fails, "add 倒数日规范行", w10.Contains("已写入") && w10.Contains("ref=倒数 2028-06-07|AI倒数"), w10);
+            string w11 = AgendaTools.CallText("agenda_update", Multi("ref", "2027-03-01|10:00 发布 2.0", "time", "11:30"));
+            Check(ref fails, "update 改时间返回新行", w11.Contains("已更新") && w11.Contains("新行：2027-03-01|11:30 发布 2.0"), w11);
+            List<string> afterUp = AgendaCore.ReadRawLines();
+            Check(ref fails, "update 落盘旧行消失且注释保留", afterUp.Contains("2027-03-01|11:30 发布 2.0")
+                && !afterUp.Contains("2027-03-01|10:00 发布 2.0") && afterUp.Contains("# 日程备忘"), "");
+            string w12 = AgendaTools.CallText("agenda_update",
+                Multi("ref", "2027-03-01|11:30 发布 2.0", "text", "别名重复", "date", "2027-05-20",
+                      "recurrence", "solar_yearly", "time", "15:00"));
+            Check(ref fails, "update 与现有条目语义重复拒绝", w12.Contains("修改后与现有条目语义重复"), w12);
+            string w13 = AgendaTools.CallText("agenda_update", Multi("ref", "yearly 05-20|15:00 别名重复", "recurrence", "none"));
+            Check(ref fails, "update 转一次性需提供 date", w13.Contains("需同时提供 date"), w13);
+            string w14 = AgendaTools.CallText("agenda_delete", Obj("ref", "倒数 2028-06-07|AI倒数"));
+            Check(ref fails, "delete 按 ref 删除", w14.Contains("已删除 1 条") && w14.Contains("倒数 2028-06-07|AI倒数"), w14);
+            string w15 = AgendaTools.CallText("agenda_delete", Obj("ref", "倒数 2028-06-07|AI倒数"));
+            Check(ref fails, "delete 再删同 ref → 未找到", w15.Contains("未找到该行"), w15);
+            AgendaTools.CallText("agenda_add", Multi("date", "2027-04-01", "text", "晨会站会"));
+            AgendaTools.CallText("agenda_add", Multi("date", "2027-04-02", "text", "晚会站会"));
+            string w16 = AgendaTools.CallText("agenda_delete", Obj("query", "站会"));
+            Check(ref fails, "delete query 多条命中拒绝并列候选", w16.Contains("命中 2 条") && w16.Contains("ref="), w16);
+            string w17 = AgendaTools.CallText("agenda_delete", Obj("query", "晨会站会"));
+            Check(ref fails, "delete query 唯一命中执行", w17.Contains("已删除 1 条") && w17.Contains("2027-04-01|晨会站会"), w17);
+            Check(ref fails, "写后文件仍整体可解析", AgendaCore.LoadAll().Count >= 3
+                && AgendaCore.ReadRawLines().Contains("# 日程备忘"), "");
+            string tmp2 = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest-fresh");
+            Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp2);
+            string w18 = AgendaTools.CallText("agenda_add", Multi("date", "2027-07-01", "text", "首条"));
+            List<string> freshLines = AgendaCore.ReadRawLines();
+            Check(ref fails, "缺文件自动新建带表头", w18.Contains("已按格式规范新建")
+                && freshLines.Count > 0 && freshLines[0].StartsWith("# 日程备忘")
+                && freshLines.Contains("2027-07-01|首条"), w18);
+            Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp);
+            try { Directory.Delete(tmp2, true); } catch { }
+
             try { Directory.Delete(tmp, true); } catch { }
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", null);
 
@@ -971,6 +1437,14 @@ internal static class Program
         {
             Lines.Add((ok ? "[PASS] " : "[FAIL] ") + name + (ok || detail.Length == 0 ? "" : " → " + detail));
             if (!ok) fails++;
+        }
+
+        // 多键对象快捷构造（写侧用例用）
+        private static Dictionary<string, object> Multi(params object[] kv)
+        {
+            var d = new Dictionary<string, object>();
+            for (int i = 0; i + 1 < kv.Length; i += 2) d[(string)kv[i]] = kv[i + 1];
+            return d;
         }
     }
 }

@@ -90,20 +90,28 @@
 让 AI「看看我这周有什么安排 / 把明天 15:00 的评审记到日历」成为一行配置的事。
 
 **架构（文件为中心，零 IPC，天然跨平台）**：AI 宿主把 `ChinaClockMcpBridge.exe` 作为 stdio 子进程拉起；
-读操作直接解析 `agenda.txt`（主程序没运行也能用）；写入类工具（规划中）经校验→去重→原子写回同一文件，
-主程序提醒扫描（15 秒）检测 `LastWriteTime` 变化自动重载——提醒与面板无需重启即生效。
+读操作直接解析 `agenda.txt`（主程序没运行也能用）；写入工具经 参数校验→语义去重→原子写（临时文件 + Replace）
+回写同一文件，主程序提醒扫描（15 秒）检测 `LastWriteTime` 变化自动重载——提醒与面板无需重启即生效。
 macOS 端复用同一份协议与工具定义（bridge 换运行时各写一份即可）。
 
 数据目录解析顺序：`CHINA_CLOCK_DATA_DIR` 环境变量（测试/便携/双端共享用）> Windows `%APPDATA%\ChinaClock` >
 macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`。
 
-当前提供 3 个只读工具（入参一律结构化 `yyyy-MM-dd`，不接受自然语言日期——解析交给 AI）：
+快捷入口：设置窗口 →「数据与备份」→「MCP 接入（本地 AI）」→**复制接入配置**（自动探测 bridge 路径生成 JSON 片段）。
+
+提供 6 个工具（入参一律结构化 `yyyy-MM-dd`，不接受自然语言日期——解析交给 AI）：
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
 | `agenda_list` | `from` / `to`（默认今天起 7 天，窗口上限 60 天自动截断）、`kind`（all/once/yearly/lunar/countdown） | 窗口内全部日程（一次性/跨天/公历每年/农历每年自动展开到发生日）+ 全部未来倒数日；每条附 `ref`（agenda.txt 原始行） |
 | `agenda_search` | `query` | 全量关键词搜索（不分大小写），附 `ref` |
 | `agenda_next` | — | 下一条未开始的日程（今天已过点的时间日程不算，全天日程今天即算） |
+| `agenda_add` | `date`✱、`text`✱、`time`、`end_date`（跨天）、`recurrence`（none/solar_yearly/lunar_yearly）、`countdown`、`advance_days`（1~30）、`dry_run` | 语义重复（同日期+时间+内容，含别名/补位差异）拒绝并返回现有 `ref`；`dry_run=true` 只预览规范行；缺文件自动按格式规范新建 |
+| `agenda_delete` | `ref` 或 `query`、`dry_run` | `ref`（读侧返回的原始行）精确定位；`query` 仅唯一命中时执行，多条命中拒绝并列出候选 |
+| `agenda_update` | `ref`/`query` 定位 + 任意字段子集、`dry_run` | 未传字段继承旧值；`time` 空串清除时间、`advance_days:0` 清除提前提醒；修改后与他人语义重复拒绝 |
+
+写侧安全设计：所有写操作走「校验→语义去重→原子写」三步；`|`/换行/超长内容拒绝；改前返回新旧行对照
+（`dry_run` 可先预览）；重复行合并为一条；注释与手工行原样保留，只在目标行上动刀。
 
 接入示例（把路径换成你的实际编译位置）：
 
@@ -181,8 +189,8 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
   -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
 ```
 
-bridge 自带 33 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/JSON 往返/tools 字面量/数据目录 env 覆盖/工具层端到端）：`ChinaClockMcpBridge.exe --selftest`；
-另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/tools/call/坏 JSON/未知方法/EOF 共 18 项）。
+bridge 自带 53 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/JSON 往返/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建**/工具层端到端）：`ChinaClockMcpBridge.exe --selftest`；
+另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/三个读工具/写侧全链路 add→去重→dry_run→update→delete/坏 JSON/未知方法/EOF 共 26 项）。
 
 应用图标为中国红印章 + 10:10 指针：运行时托盘/窗体图标由 `AppIcon` 类按 16~64px 多尺寸逐档绘制；exe 文件图标用同款几何经 `make-ico.ps1` 生成 `TaskbarChinaClock.ico` 后以 `-win32icon` 编译期嵌入——改 logo 时改 `AppIcon.DrawMark` 后需重跑该脚本再重新编译。
 另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
