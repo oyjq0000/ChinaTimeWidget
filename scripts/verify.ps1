@@ -41,12 +41,16 @@ try {
     }
 
     $iconPath = Join-Path $repoRoot 'TaskbarChinaClock.ico'
+    $committedIconHash = if (Test-Path -LiteralPath $iconPath) { (Get-FileHash -LiteralPath $iconPath -Algorithm SHA256).Hash } else { '' }
     $iconPreviewDirectory = Join-Path $ArtifactDirectory 'icons'
     & (Join-Path $repoRoot 'make-ico.ps1') -OutputPath $iconPath -PreviewDirectory $iconPreviewDirectory
     if (-not (Test-Path -LiteralPath $iconPath)) {
         throw 'Icon generation did not produce TaskbarChinaClock.ico.'
     }
     Copy-Item -LiteralPath $iconPath -Destination $ArtifactDirectory -Force
+    if ($committedIconHash -ne (Get-FileHash -LiteralPath $iconPath -Algorithm SHA256).Hash) {
+        throw 'The checked-in ICO differs from the shared C# renderer. The ICO has been regenerated; commit it and rerun verification.'
+    }
 
     $gacRoot = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL'
     $references = @(

@@ -50,6 +50,7 @@ powershell -File make-ico.ps1
 ```
 
 如需检查各档尺寸，可加 `-PreviewDirectory artifacts/icon-preview` 输出 16–256px PNG。
+Windows 验证还会检查仓库中的 ICO 与同一渲染器输出一致；修改图形后需一并提交重新生成的 ICO。
 
 随后按根目录 README 的命令重新编译；已部署的程序还需运行 `update-deploy.ps1` 更新副本。
 
