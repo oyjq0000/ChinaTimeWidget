@@ -2829,6 +2829,9 @@ namespace ChinaClock
             _lastGridClick = DateTime.Now;
             _lastGridClickDay = d;
             _selected = d;
+            // 点击相邻月的灰显日期：视口自动滚到该日期所属月份，完整呈现那个月
+            if (d.Year != _viewMonth.Year || d.Month != _viewMonth.Month)
+                EnsureMonthVisible(new DateTime(d.Year, d.Month, 1));
             if (!rapidRepeat && _cardOpen && _cardDay == d) CloseCard();
             else OpenCard(d);
         }
