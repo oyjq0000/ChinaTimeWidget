@@ -61,10 +61,10 @@ function Find-BigWindow($procId) {
   return $script:hit
 }
 
-function Wait-Window($procId) {
+function Wait-Window($proc) {
   foreach ($i in 1..25) {
-    if ($script:proc.HasExited) { throw "process exited before showing a window (single-instance data-dir mutex or startup crash?)" }
-    $hw = Find-BigWindow $procId
+    if ($proc.HasExited) { throw "process exited before showing a window (exit code $($proc.ExitCode)); single-instance data-dir mutex or startup crash?" }
+    $hw = Find-BigWindow $proc.Id
     if ($hw -ne [IntPtr]::Zero) { return $hw }
     Start-Sleep -Milliseconds 200
   }
@@ -100,28 +100,38 @@ function Get-Rect($hw) {
   return $r
 }
 
-# 今天在月历网格里的格心（当前布局逻辑 708x575）：月历区起点 244（左侧为卡片预留），
-# 格心 x = 244 + 14(pad) + 30(周数列) + 58*col + 29；行心 y = 225 + 60*row
-function Get-TodayCell([datetime]$day) {
+# 今天在月历网格里的格心。按**内容几何**换算（复审 R11/S 提示）：窗口宽度随
+# 适屏策略变化（卡片并排/收缩/覆盖式），不能再按整窗 708 等比缩放——那样在
+# 小屏或覆盖式下会点到别的格子。这里按实际窗宽推出月历区起点与格宽：
+#   月历区起点 = 窗口宽 - 月历区宽（覆盖式时月历占满，起点=0）
+#   月历区宽   = 2*pad + 周数列 + 7*格宽（与源码一致：pad=14, 周数列=30, 格宽=58）
+#   格心 x = 起点 + pad + 周数列 + 格宽*col + 格宽/2
+#   行心 y = 头部(约 132) + 标题(32) + 周行(28) + 格高*row + 格高/2
+function Get-TodayCell([datetime]$day, [int]$winW, [int]$winH) {
   $col = ([int][dayofweek]$day.DayOfWeek + 6) % 7          # Mon=0..Sun=6
   $first = New-Object datetime($day.Year, $day.Month, 1)
   $offset = ([int][dayofweek]$first.DayOfWeek + 6) % 7
   $row = [Math]::Floor(($offset + $day.Day - 1) / 7)
-  $x = 317 + 58 * $col
-  $y = 225 + 60 * $row
-  return @([int]$x, [int]$y)
+  $pad = 14; $wk = 30; $cell = 58; $cellH = 60
+  $calW = 2 * $pad + $wk + 7 * $cell
+  $calX = [Math]::Max(0, $winW - $calW)                     # 并排时月历靠右；覆盖式时靠左/占满
+  $x = $calX + $pad + $wk + $cell * $col + [int]($cell / 2)
+  $y = 132 + 32 + 28 + $cellH * $row + [int]($cellH / 2)
+  # 纵向按实际窗高等比换算（头部/标题/周行是固定逻辑高度，视口高度会变）
+  $y = [int][Math]::Round($y * $winH / 575.0)
+  return @($x, $y)
 }
 
 # ---- 1. 日历面板：圆点/悬停/单击卡片 ----
 $p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--show-panel' -PassThru
 $spawned += $p
 Start-Sleep -Milliseconds 600
-$hw = Wait-Window $p.Id
+$hw = Wait-Window $p
 $r = Get-Rect $hw
 $w = $r.R - $r.L; $h = $r.B - $r.T
-$cell = Get-TodayCell (Get-Date)
-$tx = $r.L + [int][Math]::Round($cell[0] * $w / 708.0)
-$ty = $r.T + [int][Math]::Round($cell[1] * $h / 575.0)
+$cell = Get-TodayCell (Get-Date) $w $h
+$tx = $r.L + $cell[0]
+$ty = $r.T + $cell[1]
 
 Shot-Rect $r 'ag-1-dot.png'                                    # 格底圆点
 [W]::SetCursorPos($tx, $ty) | Out-Null
@@ -141,7 +151,7 @@ Start-Sleep -Milliseconds 400
 $p2 = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--settings' -PassThru
 $spawned += $p2
 Start-Sleep -Milliseconds 1500
-$hw2 = Wait-Window $p2.Id
+$hw2 = Wait-Window $p2
 Shot-Rect (Get-Rect $hw2) 'settings.png'
 
 } catch {

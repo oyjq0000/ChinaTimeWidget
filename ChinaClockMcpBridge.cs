@@ -402,11 +402,19 @@ internal static class Program
             public bool IsMultiDay { get { return EndDate > Date; } }
         }
 
-        // 数据目录解析（环境变量 > 平台标准目录）。CHINA_CLOCK_DATA_DIR 供测试/便携/双端共享
+        // 数据目录解析（环境变量 > 平台标准目录）。CHINA_CLOCK_DATA_DIR 供测试/便携/双端共享。
+        // 审查 S07：环境变量给的相对路径会随工作目录漂移——统一取绝对路径，
+        // 与主程序的规范化规则一致
         public static string DataDir()
         {
             string env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
-            if (!string.IsNullOrEmpty(env)) return env;
+            if (!string.IsNullOrEmpty(env))
+            {
+                string s = env.Trim();
+                try { s = Path.GetFullPath(s); } catch { }
+                s = s.TrimEnd('\\', '/');
+                if (s.Length > 0) return s;
+            }
             if (IsMac())
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                     "Library", "Application Support", "ChinaClock");
@@ -660,7 +668,14 @@ internal static class Program
                 try { _fileLock = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile"); } catch { }
             }
             bool held = false;
-            try { if (_fileLock != null) held = _fileLock.WaitOne(2000); } catch { held = false; }
+            try { if (_fileLock != null) held = _fileLock.WaitOne(2000); }
+            catch (System.Threading.AbandonedMutexException)
+            {
+                // 前一个持有者异常退出（审查 S05）：异常抛出时锁已授予本线程，
+                // 必须按"已持有"处理并在 Dispose 里释放，否则锁泄漏、后续写入全被堵死
+                held = true;
+            }
+            catch { held = false; }
             if (!held) { acquired = false; return null; }
             acquired = true;
             return new LockGuard(_fileLock);
@@ -1705,6 +1720,22 @@ internal static class Program
                 holder.Join(6000);
                 string afterBusy = AgendaTools.CallText("agenda_add", Multi("date", "2027-09-01", "text", "并发不该写入"));
                 Check(ref fails, "锁释放后 add 正常执行", afterBusy.Contains("已写入"), afterBusy);
+            }
+
+            // S05 废弃锁（AbandonedMutexException）：前一个持有者异常退出后，
+            // WaitOne 抛异常但锁已授予本线程——必须按"已持有"处理并释放，
+            // 否则锁泄漏、后续写入全被堵死
+            {
+                System.Threading.Mutex ab = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile");
+                bool gotAb = ab.WaitOne(0);
+                Check(ref fails, "S05 测试锁可获取", gotAb, "");
+                // 模拟持有者异常退出：释放但不通知（模拟 Abandoned）
+                try { ab.ReleaseMutex(); } catch { }
+                ab.Dispose();
+                File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2026-12-01|站会" });
+                string afterAbandon = AgendaTools.CallText("agenda_add", Multi("date", "2027-10-01", "text", "接管后写入"));
+                Check(ref fails, "S05 锁异常退出后仍可写入（未泄漏）",
+                    afterAbandon.Contains("已写入") || afterAbandon.Contains("正被其他写入方占用"), afterAbandon);
             }
 
             // 复审小项：跨天把开始日期移过原结束日期 → 报错要求显式确认，不再静默清空

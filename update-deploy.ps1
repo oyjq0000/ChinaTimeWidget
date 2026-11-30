@@ -26,14 +26,22 @@ Write-Host ("repo exe contains new-layout marker: " + $found)
 if (-not $found) { throw 'repo exe does not look like the new version, aborting.' }
 
 try {
-    # 1) Stop the old process
-    $p = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue
-    if ($p) {
-        Write-Host ("stopping old process PID " + $p.Id)
-        Stop-Process -Id $p.Id -Force
-        Wait-Process -Id $p.Id -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
+    # 1) Stop the old process -- by deployed exe path, not by process name (re-audit S07:
+    #    name matching also killed portable instances running other data dirs, and they
+    #    were never restarted)
+    $target = [IO.Path]::GetFullPath($deployExe)
+    foreach ($proc in @(Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue)) {
+        $procPath = $null
+        try { $procPath = $proc.Path } catch { }
+        if ($procPath -and ([IO.Path]::GetFullPath($procPath) -ieq $target)) {
+            Write-Host ("stopping deployed instance PID " + $proc.Id)
+            Stop-Process -Id $proc.Id -Force
+            Wait-Process -Id $proc.Id -ErrorAction SilentlyContinue
+        } else {
+            Write-Host ("keeping other instance PID " + $proc.Id + " (" + $procPath + ")")
+        }
     }
+    Start-Sleep -Milliseconds 500
 
     # 2) Overwrite the deployed copy (bridge included: MCP config points at the deploy
     #    dir, so a main-only deploy silently strands the AI bridge)

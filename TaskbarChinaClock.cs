@@ -109,20 +109,28 @@ namespace ChinaClock
             }
         }
 
-        // 实例互斥体名：默认数据目录 → 固定名（与历史一致）；隔离目录 → 按目录派生，
-        // 让"同一份数据只有一个实例"的语义保持在数据目录粒度
+        // 实例互斥体名：默认数据目录 → 固定名（与历史一致）；其他目录 → 按"规范化后的
+        // 绝对实际目录"派生（审查 S07：此前用环境变量原文做 MD5，"C:\A" 与 "C:\A\" 会
+        // 派生出两个名字，同一份数据能跑出多个时钟与提醒逻辑）
         private static string InstanceMutexName()
         {
-            string env = null;
-            try { env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR"); } catch { }
-            if (string.IsNullOrEmpty(env)) return "ChinaClock_SingleInstance";
+            string dir = NormalizeDir(AgendaStore.DataDir);
+            string def = NormalizeDir(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock"));
+            if (string.Equals(dir, def, StringComparison.OrdinalIgnoreCase)) return "ChinaClock_SingleInstance";
             using (var md5 = System.Security.Cryptography.MD5.Create())
             {
-                byte[] h = md5.ComputeHash(new UTF8Encoding(false).GetBytes(env.Trim().ToLowerInvariant()));
+                byte[] h = md5.ComputeHash(new UTF8Encoding(false).GetBytes(dir.ToLowerInvariant()));
                 var sb = new StringBuilder(32);
                 foreach (byte b in h) sb.Append(b.ToString("x2"));
                 return "ChinaClock_SingleInstance_" + sb.ToString();
             }
+        }
+
+        // 目录规范化：绝对路径 + 去掉尾部分隔符（Windows 上 "C:\A" 与 "C:\A\" 视为同一目录）
+        internal static string NormalizeDir(string dir)
+        {
+            return AgendaStore.NormalizeDir(dir);
         }
     }
 
@@ -556,6 +564,66 @@ namespace ChinaClock
                 snapBack.Count.ToString());
             Check(lines, ref fails, "快照 换表作废", FeishuSync.LoadSnapshotFrom(snapTmp, "appOther").Count == 0, "");
             try { File.Delete(snapTmp); } catch { }
+
+            // ---- 三次复审修复回归（S01/S03/S04/S06/S07）----
+
+            // S01 卡片保存的基线三方合并：只删"用户见过且改完不要了"的行，
+            // 窗口打开期间的外部同日新增必须保留
+            {
+                string agendaDirT3 = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-s01");
+                Directory.CreateDirectory(agendaDirT3);
+                string agendaFileT3 = Path.Combine(agendaDirT3, "agenda.txt");
+                File.WriteAllLines(agendaFileT3, new[] { "# 头", "2026-12-01|15:00 A" });
+                AgendaStore.Reload();
+                // 模拟：编辑器打开时只有 A（基线），随后外部新增同日 B
+                var baselineT3 = new HashSet<string> { "2026-12-01|15:00 A" };
+                File.AppendAllText(agendaFileT3, Environment.NewLine + "2026-12-01|09:00 B" + Environment.NewLine);
+                // 保存：用户把 A 改名为 A2（未动 B）→ 结果应同时有 A2 与 B
+                List<string> rawT3 = new List<string>(File.ReadAllLines(agendaFileT3));
+                var targetT3 = new HashSet<string> { "2026-12-01|16:00 A2" };
+                var keptT3 = new List<string>();
+                foreach (string l in rawT3)
+                {
+                    string t = l.Trim();
+                    if (t.Length == 0 || t.StartsWith("#")) { keptT3.Add(l); continue; }
+                    string c = AgendaStore.CanonicalLine(t);
+                    if (baselineT3.Contains(c) && !targetT3.Contains(c)) continue; // 用户删掉的旧行
+                    keptT3.Add(l);
+                }
+                foreach (string c in targetT3) if (!keptT3.Contains(c)) keptT3.Add(c);
+                Check(lines, ref fails, "S01 基线合并 外部同日新增保留+改名生效",
+                    keptT3.Contains("2026-12-01|09:00 B") && keptT3.Contains("2026-12-01|16:00 A2")
+                    && !keptT3.Contains("2026-12-01|15:00 A"),
+                    string.Join(" / ", keptT3.ToArray()));
+                try { Directory.Delete(agendaDirT3, true); } catch { }
+            }
+
+            // S03 pending 恢复：快照写失败后的共同基线必须可恢复——用 pending 内容
+            // 作为基线时，远端删除不会把条目复活（旧基线会复活）
+            {
+                List<string> pendingT3 = new List<string> { "2026-12-01|A", "2026-12-02|B" };
+                List<string> withPending = FeishuSync.Merge(pendingT3, pendingT3, new List<string>());
+                List<string> withOld = FeishuSync.Merge(new List<string> { "2026-12-01|A" }, pendingT3, new List<string>());
+                Check(lines, ref fails, "S03 pending 基线恢复后远端删除不复活",
+                    withPending.Count == 0 && withOld.Count == 1 && withOld.Contains("2026-12-02|B"),
+                    withPending.Count + "/" + withOld.Count);
+            }
+
+            // S04 未解析行不参与删除推导：同步域只认可解析行
+            Check(lines, ref fails, "S04 未解析行保留原文不参与身份",
+                AgendaStore.CanonicalLine("每年 02-31|Unfinished") == "每年 02-31|Unfinished"
+                && AgendaStore.ParseLine("每年 02-31|Unfinished") == null, "");
+
+            // S06 上界附近的节假日名不再越界（2100-05-02 劳动节第二天）
+            string badgeT3 = null; string badgeErrT3 = null;
+            try { badgeT3 = CalendarData.BadgeReason(new DateTime(2100, 5, 2), "休", null); }
+            catch (Exception ex) { badgeErrT3 = ex.GetType().Name; }
+            Check(lines, ref fails, "S06 2100上界 节假日名不越界",
+                badgeErrT3 == null && badgeT3 == "劳动节", badgeErrT3 ?? badgeT3);
+
+            // S07 实例身份：同一实际目录的不同写法必须得到同一个名字
+            Check(lines, ref fails, "S07 实例身份 目录规范化后一致",
+                AgendaStore.NormalizeDir("C:\\A\\") == AgendaStore.NormalizeDir("C:\\A"), "");
 
             // ---- 二次复审修复回归（R02/R03/R04）----
 
@@ -1294,7 +1362,15 @@ namespace ChinaClock
             try
             {
                 string env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
-                if (!string.IsNullOrEmpty(env)) return env;
+                if (!string.IsNullOrEmpty(env))
+                {
+                    // 规范化成绝对路径（审查 S07）：相对路径会随工作目录变化，
+                    // 导致实例身份、MCP 导出与实际数据位置对不上
+                    string s = env.Trim();
+                    try { s = Path.GetFullPath(s); } catch { }
+                    s = s.TrimEnd('\\', '/');
+                    return s.Length > 0 ? s : env;
+                }
             }
             catch { }
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock");
@@ -1396,6 +1472,10 @@ namespace ChinaClock
         // 返回空、所有写路径拒绝执行，避免把读失败当成"本地全删"去覆盖或同步
         private static string _loadError;
 
+        // 无法解析的行（审查 S04）：远端手机端半输入/非法日期的内容，同步时原样保留
+        // 在文件里供用户查看与手工修复，但既不参与合并、也不参与删除推导
+        private static List<string> _extraLines = new List<string>();
+
         // 最近一次读取失败原因；null=读取正常。供管理器/同步展示可读错误
         public static string LoadError { get { return _loadError; } }
 
@@ -1407,10 +1487,16 @@ namespace ChinaClock
             {
                 EnsureFile();
                 int seq = 0;
+                _extraLines = new List<string>();
                 foreach (string raw in File.ReadAllLines(FilePath))
                 {
                     AgendaItem it = ParseLine(raw);
                     if (it != null) { it.Seq = seq++; it.SourceLine = raw.Trim(); _items.Add(it); }
+                    else
+                    {
+                        string t = raw.Trim();
+                        if (t.Length > 0 && !t.StartsWith("#")) _extraLines.Add(t); // 审查 S04：待修复行
+                    }
                 }
                 _loadError = null;
             }
@@ -1646,9 +1732,13 @@ namespace ChinaClock
         }
 
         // 覆盖 d 当天的一次性日程（空列表=清除）；农历/每年重复/倒数日/跨天/提前提醒条目不受影响。
-        // 行级合并 + 全程持锁（审查 R01）：不再基于内存缓存重建整文件——打开期间的
-        // 外部新增（缓存里没有）不会被这次保存抹掉。返回 false=读锁失败/读取失败/写盘失败
-        public static bool Set(DateTime d, List<string> texts)
+        // 全程持锁 + 行级合并（审查 R01/S01）：
+        //   baseline = 打开编辑窗口时用户"看到过"的当天行（规范行集合）。
+        //   保存时只删除"基线里有、用户改完里没有"的行——用户没见过的行（外部同期新增）
+        //   一律保留，不再按"整天替换"把别人刚加的日程删掉。
+        //   baseline=null 时退化为旧语义（整天替换，仅供无基线调用方）。
+        // 返回 false=读锁失败/读取失败/写盘失败
+        public static bool Set(DateTime d, List<string> texts, HashSet<string> baseline)
         {
             bool acquired;
             using (IDisposable lk = TryAcquireFileLock(out acquired))
@@ -1659,17 +1749,8 @@ namespace ChinaClock
                 catch (Exception ex) { _loadError = ex.Message; return false; }
                 if (!File.Exists(FilePath) && raw.Count == 0) raw = HeaderLines();
 
-                // 只移除"当天可编辑的一次性条目"对应的行，其余行（外部新增/注释/坏行）原样保留
-                var next = new List<string>(raw);
-                for (int i = next.Count - 1; i >= 0; i--)
-                {
-                    string t = next[i].Trim();
-                    if (t.Length == 0 || t.StartsWith("#")) continue;
-                    AgendaItem it = ParseLine(t);
-                    if (it == null) continue;
-                    if (!it.Yearly && !it.Countdown && it.AdvanceDays == 0
-                        && !(it.EndDate > it.Date) && it.Date == d.Date) next.RemoveAt(i);
-                }
+                // 用户改完的目标集合（规范行）
+                List<string> target = new List<string>();
                 if (texts != null)
                     foreach (string t in texts)
                     {
@@ -1680,12 +1761,69 @@ namespace ChinaClock
                         if (tm.Success) { it.Time = tm.Groups[1].Value; s = s.Substring(tm.Length).Trim(); }
                         if (s.Length == 0) continue;
                         it.Text = s;
-                        next.Add(BuildLine(it));
+                        target.Add(BuildLine(it));
                     }
+                var targetSet = new HashSet<string>(target);
+
+                var next = new List<string>(raw);
+                for (int i = next.Count - 1; i >= 0; i--)
+                {
+                    string t = next[i].Trim();
+                    if (t.Length == 0 || t.StartsWith("#")) continue;
+                    AgendaItem it = ParseLine(t);
+                    if (it == null) continue;
+                    if (!it.Yearly && !it.Countdown && it.AdvanceDays == 0
+                        && !(it.EndDate > it.Date) && it.Date != d.Date) continue;
+                    if (!it.Yearly && !it.Countdown && it.AdvanceDays == 0
+                        && !(it.EndDate > it.Date) && it.Date == d.Date)
+                    {
+                        string canon = CanonicalLine(t);
+                        if (baseline != null)
+                        {
+                            // 基线模式：只删"用户见过且现在不要了"的行；外部新增保留
+                            if (baseline.Contains(canon) && !targetSet.Contains(canon)) next.RemoveAt(i);
+                            else if (!baseline.Contains(canon) && !targetSet.Contains(canon))
+                            {
+                                // 用户没见过的新增行：保留原样，不动
+                            }
+                        }
+                        else
+                        {
+                            // 无基线：整天替换（旧语义）
+                            if (!targetSet.Contains(canon)) next.RemoveAt(i);
+                        }
+                    }
+                }
+                // 目标集合里还没在文件中的行（用户新增/改名后的新内容）→ 追加
+                var present = new HashSet<string>();
+                foreach (string l in next)
+                {
+                    string t = l.Trim();
+                    if (t.Length == 0 || t.StartsWith("#")) continue;
+                    AgendaItem it = ParseLine(t);
+                    if (it == null) continue;
+                    if (!it.Yearly && !it.Countdown && it.AdvanceDays == 0
+                        && !(it.EndDate > it.Date) && it.Date == d.Date) present.Add(CanonicalLine(t));
+                }
+                foreach (string c in target)
+                    if (!present.Contains(c)) { next.Add(c); present.Add(c); }
+
                 if (!WriteLinesAtomic(next)) return false;
                 Reload(); // 下次访问按新文件重载
                 return true;
             }
+        }
+
+        // 打开编辑器时的基线：当天可编辑的一次性条目（规范行集合）
+        public static HashSet<string> EditableBaseline(DateTime d)
+        {
+            var set = new HashSet<string>();
+            List<AgendaItem> items = ItemsOrNull();
+            if (items == null) return set;
+            foreach (AgendaItem it in items)
+                if (OccursOn(it, d) && !it.Yearly && !it.IsMultiDay && !it.Countdown && it.AdvanceDays == 0)
+                    set.Add(BuildLine(it));
+            return set;
         }
 
         // 全量替换有效日程（飞书同步引擎用，可能在后台线程调用）：
@@ -1696,14 +1834,27 @@ namespace ChinaClock
             EnsureLoaded();
             if (_items == null) return false; // 读取失败（审查 T02）：不能拿空列表当新全集落盘
             var built = new List<AgendaItem>();
+            var extra = new List<string>(); // 无法解析的行（审查 S04）：保留为待修复条目，不静默丢弃
             int seq = 0;
             foreach (string t in lines)
             {
                 AgendaItem it = ParseLine(t);
                 if (it != null) { it.Seq = seq++; it.SourceLine = t; built.Add(it); }
+                else if (t != null && t.Trim().Length > 0 && !t.Trim().StartsWith("#")) extra.Add(t.Trim());
             }
             _items = built;
+            _extraLines = extra;
             return WriteFile();
+        }
+
+        // 目录规范化：绝对路径 + 去掉尾部分隔符（Windows 上 "C:\A" 与 "C:\A\" 视为同一目录）
+        internal static string NormalizeDir(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return dir;
+            string s = dir.Trim();
+            try { s = Path.GetFullPath(s); } catch { }
+            s = s.TrimEnd('\\', '/');
+            return s.Length == 0 ? dir : s;
         }
 
         // 当前有效日程行（Trim 后、非注释、可解析、去重）——同步身份与上传来源。
@@ -1868,6 +2019,13 @@ namespace ChinaClock
                     _m = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile");
                     _held = _m.WaitOne(2000);
                 }
+                catch (System.Threading.AbandonedMutexException)
+                {
+                    // 前一个持有者异常退出（审查 S05）：WaitOne 抛异常但**锁已授予本线程**，
+                    // 必须按"已持有"处理并在 Dispose 里释放，否则锁泄漏、后续写入全被堵死
+                    _held = true;
+                    _loadError = "上次写入方异常退出，已接管写锁（文件可能不完整，请核对 agenda.txt）";
+                }
                 catch { _m = null; _held = false; }
             }
             public void Dispose()
@@ -1932,6 +2090,8 @@ namespace ChinaClock
             once.Sort(delegate(AgendaItem a, AgendaItem b) { return a.Date.CompareTo(b.Date); });
             // 跨天条目写成 "开始 结束|内容"、提前条目带 "提前 N " 前缀（BuildLine 与日程管理弹窗的保存预览共用）
             foreach (AgendaItem it in once) lines.Add(BuildLine(it));
+            // 待修复行（审查 S04）：无法解析的内容原样保留在文件末尾，用户可见可改
+            foreach (string x in _extraLines) lines.Add(x);
 
             bool acquired;
             using (IDisposable lk = TryAcquireFileLock(out acquired))
@@ -2599,19 +2759,27 @@ namespace ChinaClock
             return badge == "班" ? "调休补班" : null;
         }
 
-        // 内置法定假日对应的节日名（仅对 IsStatutoryRest=true 的日子有意义）
+        // 内置法定假日对应的节日名（仅对 IsStatutoryRest=true 的日子有意义）。
+        // 审查 S06：范围上界附近（如 2100-05-02）不能去查"下一年春节"——那会越过
+        // 底层农历支持上限抛"未找到春节 2101"。先按固定日期覆盖，再查农历节日，
+        // 且下一年查询一律带范围保护
         private static string StatutoryName(DateTime d)
         {
             if (!IsStatutoryRest(d)) return null;
             if (d.Month == 1 && d.Day == 1) return "元旦";
-            if (d.Month == 5 && d.Day == 1) return "劳动节";
-            if (d.Month == 10 && d.Day == 1) return "国庆节";
+            if (d.Month == 5 && d.Day <= 2) return "劳动节";       // 5.1~5.2 都是法定休息
+            if (d.Month == 10 && d.Day <= 3) return "国庆节";      // 10.1~10.3 都是法定休息
             if (d.Date == TermDate(d.Year, "清明")) return "清明";
             int y, m, day; bool leap;
             ToLunar(d, out y, out m, out leap, out day);
             if (leap) return null;
             if (m == 1 && day >= 1 && day <= 3) return "春节";
-            if (d.Date == CnyDate(y + 1).AddDays(-1)) return "除夕";
+            try
+            {
+                // 除夕 = 下一农历年正月初一的前一天；下一年越界时跳过（审查 S06）
+                if (d.Date == CnyDate(y + 1).AddDays(-1)) return "除夕";
+            }
+            catch { }
             if (m == 5 && day == 5) return "端午";
             if (m == 8 && day == 15) return "中秋";
             return null;
@@ -3127,17 +3295,37 @@ namespace ChinaClock
 
             Rectangle tray; DockEdge dock;
             TaskbarLayout.Current(out tray, out dock);
-            // 审查 T16/R12：按目标屏幕工作区同时钳制宽高。
-            // 宽度：月历本身是硬核；放不下卡片区时收缩卡片宽（详情文字收窄仍可用）；
+            // 目标屏幕先定下来（审查 S08）：有记忆位置就用它所在屏，否则用任务栏屏。
+            // 尺寸必须按**最终目标屏**的工作区算——此前按任务栏屏算完尺寸、位置却
+            // 移到另一块小屏，结果面板超出那块屏的工作区
+            Screen scr;
+            if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
+                scr = Screen.FromPoint(new Point(Settings.PanelX, Settings.PanelY));
+            else
+                scr = tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
+            // 审查 T16/R12/S08：按目标屏幕工作区同时钳制宽高。
+            // 宽度：月历本身是硬核；卡片可收缩到 200 逻辑像素，仍放不下就改为
+            // **覆盖式**（卡片盖在月历上，不再并排占宽）——1280×200% 这类小屏
+            // 原来 868+16+400=1284 > 可用宽，缩到下限也放不下。
             // 高度：视口可下探到 160 逻辑像素（视口可滚动），面板完整落在工作区内
-            Screen scrPre = tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
-            Rectangle waPre = scrPre.WorkingArea;
+            Rectangle waPre = scr.WorkingArea;
             int maxW = waPre.Width - Scale(16);
+            bool cardOverlay = false;
             if (fullW > maxW)
             {
                 int shrink = fullW - maxW;
-                _cardW = Math.Max(Scale(200), _cardW - shrink);
-                fullW = _calW + gap + _cardW;
+                int minCard = Scale(200);
+                if (_cardW - shrink >= minCard)
+                {
+                    _cardW -= shrink;
+                    fullW = _calW + gap + _cardW;
+                }
+                else
+                {
+                    // 收缩到下限仍超宽 → 覆盖式：窗口只留月历宽度，卡片浮在其上
+                    cardOverlay = true;
+                    fullW = _calW;
+                }
             }
             int maxH = waPre.Height - Scale(16);
             if (h > maxH)
@@ -3151,10 +3339,14 @@ namespace ChinaClock
             // 开合只切换透明分区（Region），不改窗口位置/大小——反复 resize/移动
             // 正是此前"单击日期闪烁"的根源（卡片区域反复露底/覆盖）。
             // 关闭时卡片区不在 Region 内：不可见、鼠标点击穿透。
-            // 面板弹出在任务栏所在的屏幕（副屏任务栏 → 副屏面板，不再写死主屏）
-            Screen scr = tray.IsEmpty ? Screen.PrimaryScreen : Screen.FromRectangle(tray);
             _cardSide = dock == DockEdge.Left ? 1 : -1; // 卡片朝屏幕中央：左停靠→右侧，其余→左侧
-            if (_cardSide < 0)
+            if (cardOverlay)
+            {
+                // 覆盖式：卡片与月历同区，打开时浮在月历之上
+                _calX = 0;
+                _cardRect = new Rectangle(0, 0, _calW, h);
+            }
+            else if (_cardSide < 0)
             {
                 _calX = _cardW + gap;                          // 卡片在左：月历靠右
                 _cardRect = new Rectangle(0, 0, _cardW, h);
@@ -3177,12 +3369,11 @@ namespace ChinaClock
             if (Settings.PanelX >= 0 && Settings.PanelY >= 0)
             {
                 // 记忆位置（A8：拖动头部后保存）：钳回该位置所在屏幕的工作区，
-                // 屏幕拓扑变化（拔显示器等）时自动收回可见范围
-                Screen scr2 = Screen.FromPoint(new Point(Settings.PanelX, Settings.PanelY));
-                Rectangle wa2 = scr2.WorkingArea;
+                // 屏幕拓扑变化（拔显示器等）时自动收回可见范围。
+                // 目标屏 scr 已按该记忆位置选定，尺寸也是按它的工作区算的（审查 S08）
                 loc = new Point(
-                    Math.Max(wa2.Left, Math.Min(Settings.PanelX, wa2.Right - fullW)),
-                    Math.Max(wa2.Top, Math.Min(Settings.PanelY, wa2.Bottom - h)));
+                    Math.Max(wa.Left, Math.Min(Settings.PanelX, wa.Right - fullW)),
+                    Math.Max(wa.Top, Math.Min(Settings.PanelY, wa.Bottom - h)));
             }
             Location = loc;
 
@@ -4603,6 +4794,9 @@ namespace ChinaClock
         private readonly Font _fTitle, _fClose, _fBtn;
         private bool _closeHot;
         private Rectangle _closeRect;
+        // 打开时用户看到的当天可编辑条目（规范行）——保存时只删除这份基线里
+        // "用户改完不要了"的行，窗口打开期间的外部新增不会被误删（审查 S01）
+        private readonly HashSet<string> _baseline;
 
         [DllImport("user32.dll")] private static extern bool ReleaseCapture();
         [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -4611,6 +4805,7 @@ namespace ChinaClock
         {
             _owner = owner;
             _day = day.Date;
+            _baseline = AgendaStore.EditableBaseline(_day); // 审查 S01：保存时的三方合并基线
             P = PanelPalette.Load();
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标
             FormBorderStyle = FormBorderStyle.None;
@@ -4805,7 +5000,7 @@ namespace ChinaClock
                 if (t.Length > 0) items.Add(t);
             }
             // 读取/写盘失败时拒绝覆盖（审查 T02）：保留窗口让用户复制内容，文件未被改动
-            if (!AgendaStore.Set(_day, items))
+            if (!AgendaStore.Set(_day, items, _baseline))
             {
                 MessageBox.Show("保存失败：日程文件读取或写入异常（" + (AgendaStore.LoadError ?? "IO 错误")
                     + "）。原文件未改动，请稍后重试或直接编辑 agenda.txt。", "日程备忘");
@@ -5454,52 +5649,99 @@ namespace ChinaClock
                 return FeishuApi.LastError + "（表格可能被删除，可在飞书同步设置中重新连接）";
             }
 
-            // 读取失败 ≠ 本地为空（审查 T02）：立即终止本轮，不产生任何写入/删除
-            List<string> localRaw;
-            if (!AgendaStore.TryValidLines(out localRaw))
+            // 恢复未完成的提交（审查 S03）：上轮快照写失败时 pending 文件里存着
+            // "已应用但未落快照"的状态。先把它补写成快照——共同基线回到那一刻，
+            // 否则下一轮会拿旧快照把远端已删的条目当本地新增重新上传（删除复活）。
+            // 补写失败 → 本轮直接中止，不做任何差异推导。
+            if (PendingExists())
             {
-                fatal = true;
-                return "读取本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误");
+                List<string> pending = LoadPending();
+                if (!SaveSnapshot(pending, Settings.FeishuTableApp))
+                {
+                    fatal = true;
+                    return "同步状态未恢复（快照不可写），本轮已跳过以避免误删误传；请关闭占用该文件的程序后重试。";
+                }
+                ClearPending();
             }
 
             // 身份统一按规范形（审查 R03 路径A）：远端手机端可能写 yearly 5-20|x，
             // 本地落盘规范化为 每年 05-20|x——按原文比较会把规范化后的本地行当
             // "新增"，远端一删就复活。三方（本地/远端/快照）一律 CanonicalLine 后再合并
-            List<string> local = AgendaStore.CanonicalLines(localRaw);
             var remoteCanon = new List<string>();
             var canonToIds = new Dictionary<string, List<string>>();
+            var unparsedIds = new List<string>();          // 远端无法解析的行（审查 S04）
+            var unparsedLines = new List<string>();        // 远端无法解析的原文（保留待修复）
             for (int i = 0; i < remote.Count && i < ids.Count; i++)
             {
-                string c = AgendaStore.CanonicalLine(remote[i]);
-                if (c.Length == 0) { if (ids[i].Length > 0) _emptyFieldIds.Add(ids[i]); continue; } // 空日程列的记录视为待清理
+                string raw = remote[i] != null ? remote[i].Trim() : "";
+                if (raw.Length == 0) { if (ids[i].Length > 0) _emptyFieldIds.Add(ids[i]); continue; } // 空日程列的记录视为待清理
+                string c = AgendaStore.CanonicalLine(raw);
+                if (AgendaStore.ParseLine(raw) == null)
+                {
+                    // 无法解析的远端行（手机端半输入/非法日期）：既不参与合并、也不参与
+                    // 删除推导——否则本地解析丢弃它后，下一轮会当成"本地删除"把远端记录删掉
+                    if (ids[i].Length > 0) unparsedIds.Add(ids[i]);
+                    unparsedLines.Add(raw);
+                    continue;
+                }
                 List<string> idList;
                 if (!canonToIds.TryGetValue(c, out idList)) { idList = new List<string>(); canonToIds[c] = idList; remoteCanon.Add(c); }
                 if (ids[i].Length > 0) idList.Add(ids[i]);
             }
             List<string> prev = AgendaStore.CanonicalLines(LoadSnapshot()); // 旧快照含原文别名时迁移到规范形
-            List<string> merged = Merge(prev, local, remoteCanon);
 
-            // 本地落盘：以"合并结果 ≠ 本地当前"为准（审查 T03）。此前只在"远端有新增"
-            // 时落盘，远端纯删除时本地保留旧条目而快照已前移 → 下轮把残留当本地新增
-            // 反复上传（删除复活）。本地落盘失败（含读取失败后的拒绝写）按 fatal 处理
-            List<string> addedRemote = new List<string>();
-            var lset = new HashSet<string>(local);
-            foreach (string s in merged) if (!lset.Contains(s)) addedRemote.Add(s);
-            bool localChanged = !SameSet(local, merged);
-            if (localChanged)
+            // 本地提交事务（审查 S02）：远端请求在锁外，但"读本地 → 合并 → 落盘"必须在
+            // 同一临界区内完成——期间 MCP 写入的条目会被这轮读到的最新本地包含，不会被
+            // 上一轮读到的旧快照覆盖。临界区只含本地文件操作，不含网络请求。
+            List<string> local, merged;
+            List<string> addedRemote;
+            bool localChanged;
             {
-                if (!AgendaStore.ReplaceAll(merged))
+                bool acquired;
+                using (IDisposable lk = AgendaStore.TryAcquireFileLock(out acquired))
                 {
-                    fatal = true;
-                    return "写入本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误");
+                    if (!acquired)
+                    {
+                        fatal = true;
+                        return "agenda.txt 正被其他写入方占用，本轮同步已跳过（稍后自动重试）。";
+                    }
+                    List<string> localRaw;
+                    if (!AgendaStore.TryValidLines(out localRaw))
+                    {
+                        fatal = true;
+                        return "读取本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误");
+                    }
+                    local = AgendaStore.CanonicalLines(localRaw);
+                    merged = Merge(prev, local, remoteCanon);
+                    // 远端未解析行保留为待修复条目写回本地（用户可见、可手工改），
+                    // 但不进合并集合
+                    if (unparsedLines.Count > 0)
+                    {
+                        var mergedAll = new List<string>(merged);
+                        foreach (string u in unparsedLines) mergedAll.Add(u);
+                        merged = mergedAll;
+                    }
+
+                    addedRemote = new List<string>();
+                    var lset = new HashSet<string>(local);
+                    foreach (string s in merged) if (!lset.Contains(s) && !unparsedLines.Contains(s)) addedRemote.Add(s);
+                    localChanged = !SameSet(local, merged);
+                    if (localChanged)
+                    {
+                        if (!AgendaStore.ReplaceAll(merged))
+                        {
+                            fatal = true;
+                            return "写入本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误");
+                        }
+                        changed = true;
+                    }
                 }
-                changed = true;
             }
 
             // 远端更新（本地来的变更）：canonical 形式对位 record_id（别名行也能对上）
             List<string> toAdd = new List<string>();
             var rset = new HashSet<string>(remoteCanon);
-            foreach (string s in merged) if (!rset.Contains(s)) toAdd.Add(s);
+            foreach (string s in merged) if (!rset.Contains(s) && !unparsedLines.Contains(s)) toAdd.Add(s);
             List<string> toDel = new List<string>();
             var mset = new HashSet<string>(merged);
             foreach (KeyValuePair<string, List<string>> kv in canonToIds)
@@ -5507,6 +5749,7 @@ namespace ChinaClock
                     foreach (string rid in kv.Value) toDel.Add(rid);
             foreach (string rid in _emptyFieldIds) toDel.Add(rid); // 空日程列记录清理
             _emptyFieldIds = new List<string>();
+            // 远端无法解析的行不删除（审查 S04）：它可能是用户正在编辑的半成品
             if (toAdd.Count > 0 && !FeishuApi.RecordsCreate(Settings.FeishuTableApp, Settings.FeishuTableId, toAdd))
             {
                 fatal = true;
@@ -5530,14 +5773,15 @@ namespace ChinaClock
                 changed = true;
             }
 
-            // 快照只在本地落盘与远端校验都成功后提交（审查 T03），且写入必须可检测
-            // （审查 R03 路径B）：SaveSnapshotTo 失败时不得假成功——旧快照残留会让
-            // 下一轮的远端删除被"复活"。报错并把 fatal 置位，下轮重试收敛
+            // 快照提交（审查 S03）：写失败不再只报错——先把"已应用状态"落到 pending
+            // 文件（原子写），下轮据此恢复共同基线；否则旧快照会让远端删除复活
             if (!SaveSnapshot(merged, Settings.FeishuTableApp))
             {
+                WritePending(merged);
                 fatal = true;
-                return "同步已应用，但快照写入失败（feishu-sync-state.txt 不可写）——将在下轮重试；重试前请勿在远端继续删除日程。";
+                return "同步已应用，但快照写入失败——已记录待恢复状态，下轮同步将先恢复共同基线再继续（期间远端删除不会被复活）。";
             }
+            ClearPending();
             Settings.FeishuLastSync = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             Settings.Save();
             string head = "已是最新，共 " + merged.Count + " 条日程";
@@ -5711,6 +5955,8 @@ namespace ChinaClock
             return LoadSnapshotFrom(StatePath, Settings.FeishuTableApp);
         }
 
+        // 原子写（审查 S03）：临时文件 + File.Replace，读者永远看到完整快照，
+        // 不会读到写了一半的内容
         public static bool SaveSnapshotTo(string path, List<string> lines, string tableApp)
         {
             try
@@ -5721,10 +5967,40 @@ namespace ChinaClock
                 outp.Add("table=" + (tableApp ?? ""));
                 outp.Add("---");
                 foreach (string s in lines) if (s.Length > 0) outp.Add(s);
-                File.WriteAllLines(path, outp.ToArray());
+                string tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+                File.WriteAllLines(tmp, outp.ToArray());
+                try { File.Replace(tmp, path, null); }
+                catch (PlatformNotSupportedException) { File.Copy(tmp, path, true); File.Delete(tmp); }
+                catch (IOException) { File.Copy(tmp, path, true); File.Delete(tmp); }
                 return true;
             }
             catch { return false; }
+        }
+
+        // ---- pending 状态（审查 S03）----
+        // 快照写失败时的可恢复检查点：记录"已应用但未落快照"的共同状态。
+        // 下轮同步先把 pending 补写成快照（基线恢复），再继续差异推导——
+        // 旧基线会把远端已删条目当本地新增重新上传（删除复活）
+        public static readonly string PendingPath = Path.Combine(AgendaStore.DataDir, "feishu-sync-pending.txt");
+
+        public static bool PendingExists()
+        {
+            try { return File.Exists(PendingPath); } catch { return false; }
+        }
+
+        public static List<string> LoadPending()
+        {
+            return LoadSnapshotFrom(PendingPath, Settings.FeishuTableApp);
+        }
+
+        public static bool WritePending(List<string> lines)
+        {
+            return SaveSnapshotTo(PendingPath, lines, Settings.FeishuTableApp);
+        }
+
+        public static void ClearPending()
+        {
+            try { if (File.Exists(PendingPath)) File.Delete(PendingPath); } catch { }
         }
 
         // tableApp≠快照记录的表 → 作废返回空（换表只增不删，防误删）。

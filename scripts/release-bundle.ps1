@@ -61,8 +61,12 @@ Compress-Archive -Path (Join-Path $ArtifactDirectory 'TaskbarChinaClock.exe'),
                          (Join-Path $ArtifactDirectory 'SHA256SUMS.txt') `
     -DestinationPath $zipPath
 
-# The zip's own checksum, printed separately (it cannot live inside itself)
+# The zip's own checksum, written as a separate .sha256 file (re-audit: printing it
+# to the log only means it never reaches the user; the file ships next to the zip)
 $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText((Join-Path $ArtifactDirectory ($zipName + '.zip.sha256')),
+    ($zipHash + '  ' + $zipName + '.zip' + "`r`n"),
+    (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ('release bundle: ' + $zipPath)
 Write-Host ('zip sha256: ' + $zipHash)
 Write-Host (($hashLines | Out-String).TrimEnd())
