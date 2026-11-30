@@ -2,8 +2,10 @@
 # (ASCII only: Windows PowerShell 5.1 reads BOM-less scripts as ANSI.)
 $ErrorActionPreference = 'Stop'
 
-$repoExe   = Join-Path $PSScriptRoot 'TaskbarChinaClock.exe'
-$deployExe = Join-Path $env:LOCALAPPDATA 'ChinaClock\TaskbarChinaClock.exe'
+$repoExe     = Join-Path $PSScriptRoot 'TaskbarChinaClock.exe'
+$repoBridge  = Join-Path $PSScriptRoot 'ChinaClockMcpBridge.exe'
+$deployExe   = Join-Path $env:LOCALAPPDATA 'ChinaClock\TaskbarChinaClock.exe'
+$deployBridge = Join-Path $env:LOCALAPPDATA 'ChinaClock\ChinaClockMcpBridge.exe'
 
 # 0) Sanity check: repo exe must contain the new-layout marker (UTF-16LE of U+8FD1 U+671F U+65E5 U+7A0B)
 $needle = [byte[]](0xD1,0x8F, 0x1F,0x67, 0xE5,0x65, 0x0B,0x7A)
@@ -29,10 +31,13 @@ if ($p) {
     Start-Sleep -Milliseconds 500
 }
 
-# 2) Overwrite the deployed copy
+# 2) Overwrite the deployed copy (bridge included: MCP config points at the deploy dir,
+#    so a main-only deploy silently strands the AI bridge)
 Copy-Item $repoExe $deployExe -Force
+if (Test-Path $repoBridge) { Copy-Item $repoBridge $deployBridge -Force }
 $done = Get-Item $deployExe
 Write-Host ("deployed: " + $done.FullName + "  size=" + $done.Length + "  mtime=" + $done.LastWriteTime)
+if (Test-Path $deployBridge) { Write-Host ("deployed bridge: " + $deployBridge) }
 
 # 3) Start it again -- via WMI so the child is spawned by WmiPrvSE.exe (a system
 #    service) instead of inheriting this script's process tree. Start-Process

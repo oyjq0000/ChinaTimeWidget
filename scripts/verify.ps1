@@ -82,7 +82,7 @@ try {
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
-    Assert-PassingReport 'Main self-test' $mainReport 148
+    Assert-PassingReport 'Main self-test' $mainReport 171
 
     # The existing bridge self-test always returns zero; its text is the verdict.
     $bridgeLines = @(& $bridgeExe --selftest)
@@ -90,7 +90,7 @@ try {
     $bridgeReport = $bridgeLines -join [Environment]::NewLine
     Save-Report 'bridge-selftest.txt' $bridgeReport
     if ($bridgeExit -ne 0) { throw ('Bridge self-test exited with code ' + $bridgeExit) }
-    Assert-PassingReport 'Bridge self-test' $bridgeReport 53
+    Assert-PassingReport 'Bridge self-test' $bridgeReport 64
 
     # The protocol script owns a temporary agenda directory, never the user's data.
     # It also reports failures as text rather than setting a failing exit code.

@@ -65,7 +65,8 @@
 - 角标优先级：**手动配置 > 在线数据（自动更新）> 内置规则**，都没有时周末标"休"
 - 自动接入 [holiday-cn](https://github.com/NateScarlet/holiday-cn)（依据国务院公告的开源数据集）：
   每日拉取当年+次年数据（jsDelivr/raw 多镜像），公布次年安排后**无需更新程序**角标自动跟上
-- 内置 13 天法定假日兜底；`holidays.txt` 手动配置优先级最高
+- 内置 13 天法定假日兜底（2025 年起施行的放假办法：元旦1、春节4 含除夕、清明1、劳动节2、端午1、中秋1、国庆3），
+  对所有生效年份恒定生效，离线/新年份不再漏标；**年度调休**（补班/连休）由在线数据或 `holidays.txt` 补充
 
 ### 飞书多端同步（日程 ↔ 手机 / 其他电脑）
 - 日程（`agenda.txt`）与**飞书多维表格**双向同步：手机装飞书 App 后随时随地改日程，
@@ -116,10 +117,12 @@ macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`�
 | `agenda_next` | — | 下一条未开始的日程（今天已过点的时间日程不算，全天日程今天即算） |
 | `agenda_add` | `date`✱、`text`✱、`time`、`end_date`（跨天）、`recurrence`（none/solar_yearly/lunar_yearly）、`countdown`、`advance_days`（1~30）、`dry_run` | 语义重复（同日期+时间+内容，含别名/补位差异）拒绝并返回现有 `ref`；`dry_run=true` 只预览规范行；缺文件自动按格式规范新建 |
 | `agenda_delete` | `ref` 或 `query`、`dry_run` | `ref`（读侧返回的原始行）精确定位；`query` 仅唯一命中时执行，多条命中拒绝并列出候选 |
-| `agenda_update` | `ref`/`query` 定位 + 任意字段子集、`dry_run` | 未传字段继承旧值；`time` 空串清除时间、`advance_days:0` 清除提前提醒；修改后与他人语义重复拒绝 |
+| `agenda_update` | `ref`/`query` 定位 + 任意字段子集、`dry_run` | 未传字段继承旧值（跨天只改 `text` 保留区间）；`time` 空串清除时间、`advance_days:0` 清除提前提醒、`end_date` 空串改回单日；修改后与他人语义重复拒绝 |
 
 写侧安全设计：所有写操作走「校验→语义去重→原子写」三步；`|`/换行/超长内容拒绝；改前返回新旧行对照
-（`dry_run` 可先预览）；重复行合并为一条；注释与手工行原样保留，只在目标行上动刀。
+（`dry_run` 可先预览）；重复行合并为一条；注释与手工行原样保留，只在目标行上动刀；
+agenda.txt 读取失败（文件被占用等）时写操作中止不落盘，绝不把读失败当成空文件覆盖真实日程；
+主程序与 bridge 的写入共用同一把跨进程文件锁，与「日程管理」窗口的行级合并保存互不覆盖。
 
 接入示例（把路径换成你的实际编译位置）：
 
@@ -138,7 +141,8 @@ macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`�
 
 要求：Windows 10/11，.NET Framework 4.8（系统自带），无需管理员权限。
 
-1. 从 [Releases](https://github.com/oyjq0000/ChinaTimeWidget/releases) 下载 `TaskbarChinaClock.exe`，或按下方命令自行编译
+1. 从 [Releases](https://github.com/oyjq0000/ChinaTimeWidget/releases) 下载带 `v` 标签的发布包
+   （内含主程序 + MCP bridge + 接入配置示例 + SHA256 校验值；tag 与 commit 一一对应），或按下方命令自行编译
 2. 双击运行（单实例），时钟即刻覆盖系统时钟；左键单击打开日历面板
 3. 右键时钟 →「设置…」调整全部选项；「开机自启」可一键注册（HKCU Run）
 
@@ -170,13 +174,14 @@ macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`�
 | 节假日配置 / 日程管理 | 节假日在设置窗弹窗的月历上直接点选 标休/标班（再点一次取消）；日程为结构化弹窗编辑；纯文本编辑保留为弹窗内可选入口 |
 | 右键 → 退出（恢复系统时钟） | 移除覆盖，原生时钟即刻回来 |
 
-## 配置文件（均在 `%APPDATA%\ChinaClock\`）
+## 配置文件（均在 `%APPDATA%\ChinaClock\`；设 `CHINA_CLOCK_DATA_DIR` 环境变量可整体指向独立目录，供测试/便携使用）
 
 | 文件 | 说明 |
 |---|---|
-| `settings.ini` | 全部设置（时钟格式/主时区 MainTzId/第二时区/本地时间/周数/主题/强调色/点击行为/提醒提前量/全局热键等），由设置窗口维护 |
+| `settings.ini` | 全部设置（时钟格式/主时区 MainTzId/第二时区/本地时间/周数/主题/强调色/点击行为/提醒提前量/全局热键等），由设置窗口维护；MCP bridge 读侧同样跟随 MainTzId |
 | `holidays.txt` | 手动休/班配置，**优先级最高**：`休 2026-10-01 2026-10-08`、`班 2026-09-27` |
 | `agenda.txt` | 日程：`日期\|内容` / `开始 结束\|内容`（跨天） / `每年 MM-DD\|内容` / `农历 MM-DD\|内容` / `倒数 yyyy-MM-dd\|名称`，可加 `提前 N ` 前缀；内容开头可带 `HH:mm`；前缀另接受英文别名 `yearly`/`solar`/`lunar`/`countdown`/`advance N`（大小写不敏感，MCP/跨平台脚本友好；写侧始终输出中文规范形） |
+| `agenda.txt.bak` | 上一次全量写盘前的自动备份（原子写失败可手动恢复；行级合并保存不产生此文件） |
 | `holidays-cache.txt` | holiday-cn 在线数据缓存（自动维护） |
 | `feishu-sync-state.txt` | 飞书同步快照（自动维护，勿手改；删除后下次同步只增不删） |
 | `reminder-log.txt` | 日程提醒历史（含飞书同步通知） |
@@ -198,7 +203,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
   TaskbarChinaClock.cs
 ```
 
-内置 148 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照）/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+内置 171 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照）/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算·管理器行级合并·不变文化日期）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
 
 MCP bridge 另编一份（target 为控制台 exe，仅依赖 System.dll）：
 
@@ -207,7 +212,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
   -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
 ```
 
-bridge 自带 53 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/JSON 往返/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建**/工具层端到端）：`ChinaClockMcpBridge.exe --selftest`；
+bridge 自带 64 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/**同日按时分排序**/JSON 往返/**JSON-RPC 数字类型**/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建·读取失败中止**/工具层端到端/**主时区跟随 settings.ini**）：`ChinaClockMcpBridge.exe --selftest`；
 另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/三个读工具/写侧全链路 add→去重→dry_run→update→delete/坏 JSON/未知方法/EOF 共 26 项）。
 
 应用图标为「刻豆」橙色折角小豆子：运行时托盘/窗体图标由 `AppIcon` 按目标尺寸独立绘制，16/20px 使用简化细节。
@@ -219,9 +224,11 @@ bridge 自带 53 项自测（别名解析/窗口展开/农历锚点/next 未开�
 
 ### 更新本地部署
 
-「开机自启」注册的是副本 `%LocalAppData%\ChinaClock\TaskbarChinaClock.exe`，直接重新编译仓库里的 exe **不会**让运行中的时钟更新。
+「开机自启」注册的是**当前正在运行的那份 exe** 的完整路径（HKCU Run）：从 `%LocalAppData%\ChinaClock\` 副本运行时指向副本、
+从仓库目录运行时指向仓库 exe。因此直接重新编译仓库里的 exe **不会**让运行中的时钟更新，注册路径也不会跟着变。
 每次编译后运行 `update-deploy.ps1`（右键 → 使用 PowerShell 运行，或 `powershell -ExecutionPolicy Bypass -File update-deploy.ps1`），
-它会自动：校验新 exe → 停掉正在运行的时钟 → 覆盖副本 → 重启。
+它会自动：校验新 exe → 停掉正在运行的时钟 → 覆盖副本（主程序 + MCP bridge）→ 重启；重启后的时钟注册的即是部署副本。
+**MCP 接入配置请指向部署副本目录下的 `ChinaClockMcpBridge.exe`**，避免升级后 AI 桥接到旧版或失效路径。
 
 ## 数据来源与致谢
 

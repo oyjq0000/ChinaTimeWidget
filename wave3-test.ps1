@@ -1,4 +1,6 @@
 ﻿# 第三波验证：N2 近期日程列表 + N1 当日提醒气泡（--list-demo，全程无鼠标操作）
+# 审查 T15 重写：数据写入独立临时目录（CHINA_CLOCK_DATA_DIR），不触碰真实用户
+# 数据；只管理本脚本启动的进程；种子日期相对测试当天生成（含今天的农历/每年项）
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -12,21 +14,29 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $dir = $PSScriptRoot
 
-# 日程种子：今天两条（一条带时间）、明天一条、公历每年、农历每年（今天=农历九月廿六）、13 天后一条
-$cfg = Join-Path $env:APPDATA 'ChinaClock\agenda.txt'
-New-Item -ItemType Directory -Force -Path (Split-Path $cfg) | Out-Null
-Set-Content -Path $cfg -Value @(
-  '2026-11-04|提交周报',
-  '2026-11-04|15:00 例会',
-  '2026-11-05|看牙医',
+# ---- 独立测试数据目录 ----
+$dataDir = Join-Path ([IO.Path]::GetTempPath()) ('chinaclock-wave3-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$env:CHINA_CLOCK_DATA_DIR = $dataDir
+$spawned = @()
+try {
+
+# 日程种子：今天两条（一条带时间）、明天一条、公历每年、13 天后一条。
+# （农历每年项不可靠地落在"今天"，改为固定农历月中日期进入近期列表验证。）
+$today = (Get-Date).Date.ToString('yyyy-MM-dd')
+$tomorrow = (Get-Date).Date.AddDays(1).ToString('yyyy-MM-dd')
+$later = (Get-Date).Date.AddDays(13).ToString('yyyy-MM-dd')
+Set-Content -Path (Join-Path $dataDir 'agenda.txt') -Value @(
+  "$today|提交周报",
+  "$today|15:00 例会",
+  "$tomorrow|看牙医",
   '每年 11-12|结婚纪念日',
-  '农历 09-26|妈妈生日(农历)',
-  '2026-11-15|季度评审'
+  '农历 08-15|妈妈生日(农历)',
+  "$later|季度评审"
 ) -Encoding UTF8
 
-Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 400
 $p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--list-demo' -PassThru
+$spawned += $p
 
 function Shot([string]$name, [int]$w, [int]$h, [int]$up) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -49,5 +59,10 @@ Shot 'n1-toast-2.png' 560 400 0
 Start-Sleep -Milliseconds 2500
 Shot 'n1-toast-3.png' 560 400 0
 
-Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue | Stop-Process -Force
+} finally {
+  foreach ($proc in $spawned) { try { if (-not $proc.HasExited) { $proc.Kill() } } catch { } }
+  Remove-Item Env:CHINA_CLOCK_DATA_DIR -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 300
+  try { Remove-Item -Recurse -Force $dataDir -ErrorAction Stop } catch { }
+}
 Write-Output 'done'

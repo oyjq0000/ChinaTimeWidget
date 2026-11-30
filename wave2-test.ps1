@@ -1,4 +1,7 @@
 ﻿# 第二波交互测试：日程圆点 → 悬停日程提示 → 双击打开日程编辑器 → 设置窗口截图
+# 审查 T15 重写：数据写入独立临时目录（CHINA_CLOCK_DATA_DIR），绝不触碰真实
+# %APPDATA% 的 settings.ini / agenda.txt；只管理本脚本自己启动的进程；种子日期
+# 相对测试当天生成，不再锚死 2026-11-04。
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -20,11 +23,20 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $dir = $PSScriptRoot
 
-# 测试设置：浅色 + 红强调色 + 周数列 + 东京第二时钟；并预置日程
-$cfg = Join-Path $env:APPDATA 'ChinaClock\settings.ini'
-New-Item -ItemType Directory -Force -Path (Split-Path $cfg) | Out-Null
-Set-Content -Path $cfg -Value @('ShowSeconds=True','ShowWeekday=True','ShowDateLine=True','CustomTimeFormat=','ShowSecondClock=True','SecondTzId=Tokyo Standard Time','SecondTzLabel=东京','ShowWeekNumbers=True','ThemeMode=1','Accent=#C94F4F','AutoFetchHolidays=True','HolidaysFetchedAt=') -Encoding UTF8
-Set-Content -Path (Join-Path $env:APPDATA 'ChinaClock\agenda.txt') -Value @('2026-11-04|提交周报','2026-11-04|15:00 例会','2026-11-11|口径评审') -Encoding UTF8
+# ---- 独立测试数据目录（绝不写真实用户数据）----
+$dataDir = Join-Path ([IO.Path]::GetTempPath()) ('chinaclock-wave2-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$env:CHINA_CLOCK_DATA_DIR = $dataDir
+$spawned = @()
+try {
+
+# 测试设置：浅色 + 红强调色 + 周数列 + 东京第二时钟；并预置日程（相对今天）
+$tomorrow = (Get-Date).Date.AddDays(1).ToString('yyyy-MM-dd')
+$nextWeek = (Get-Date).Date.AddDays(7).ToString('yyyy-MM-dd')
+$cfg = Join-Path $dataDir 'settings.ini'
+Set-Content -Path $cfg -Value @('ShowSeconds=True','ShowWeekday=True','ShowDateLine=True','CustomTimeFormat=','ShowSecondClock=True','SecondTzId=Tokyo Standard Time','SecondTzLabel=东京','ShowWeekNumbers=True','ThemeMode=1','Accent=#C94F4F','AutoFetchHolidays=False','HolidaysFetchedAt=') -Encoding UTF8
+Set-Content -Path (Join-Path $dataDir 'agenda.txt') -Value @(
+  "$tomorrow|提交周报", "$tomorrow|15:00 例会", "$nextWeek|口径评审") -Encoding UTF8
 
 function Find-BigWindow($procId) {
   $found = [IntPtr]::Zero
@@ -74,17 +86,27 @@ function Get-Rect($hw) {
   return $r
 }
 
+# 今天在月历网格里的格心（逻辑 464x575）：周一为首列；行 = 当月 1 号前的空格偏移推算
+function Get-TodayCell([datetime]$day) {
+  $col = ([int][dayofweek]$day.DayOfWeek + 6) % 7          # Mon=0..Sun=6
+  $first = New-Object datetime($day.Year, $day.Month, 1)
+  $offset = ([int][dayofweek]$first.DayOfWeek + 6) % 7
+  $row = [Math]::Floor(($offset + $day.Day - 1) / 7)
+  $x = 189 + 58 * ($col - 2)                                # 基准 189 = 第 2 列格心（含周数列 30px）
+  $y = 225 + 60 * $row                                      # 基准 225 = 第 1 行格心
+  return @([int]$x, [int]$y)
+}
+
 # ---- 1. 日历面板：圆点/悬停/双击 ----
-Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 400
 $p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--show-panel' -PassThru
+$spawned += $p
 Start-Sleep -Milliseconds 600
 $hw = Wait-Window $p.Id
 $r = Get-Rect $hw
 $w = $r.R - $r.L; $h = $r.B - $r.T
-# 今天 2026-11-04（周三）在第 1 行第 2 列：格心逻辑坐标(189,285)，面板逻辑尺寸 464x575
-$tx = $r.L + [int][Math]::Round(189 * $w / 464.0)
-$ty = $r.T + [int][Math]::Round(285 * $h / 575.0)
+$cell = Get-TodayCell (Get-Date)
+$tx = $r.L + [int][Math]::Round($cell[0] * $w / 464.0)
+$ty = $r.T + [int][Math]::Round($cell[1] * $h / 575.0)
 
 Shot-Rect $r 'ag-1-dot.png'                                    # 格底圆点
 [W]::SetCursorPos($tx, $ty) | Out-Null
@@ -110,12 +132,19 @@ $g2.Dispose(); $bmp2.Dispose()
 Write-Output 'saved: ag-3-editor.png'
 
 # ---- 2. 设置窗口 ----
-Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue | Stop-Process -Force
+try { $p.Kill(); } catch { }
 Start-Sleep -Milliseconds 400
 $p2 = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentList '--settings' -PassThru
+$spawned += $p2
 Start-Sleep -Milliseconds 1500
 $hw2 = Wait-Window $p2.Id
 Shot-Rect (Get-Rect $hw2) 'settings.png'
 
-Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue | Stop-Process -Force
+} finally {
+  # 只停本脚本启动的进程（绝不按进程名误杀用户正在运行的时钟）
+  foreach ($proc in $spawned) { try { if (-not $proc.HasExited) { $proc.Kill() } } catch { } }
+  Remove-Item Env:CHINA_CLOCK_DATA_DIR -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 300
+  try { Remove-Item -Recurse -Force $dataDir -ErrorAction Stop } catch { }
+}
 Write-Output 'done'
