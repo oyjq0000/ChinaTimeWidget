@@ -3,6 +3,7 @@ r*.png
 selftest-result.txt
 fetch-result.txt
 TaskbarChinaClock.exe
+ChinaClockMcpBridge.exe
 .vs/
 *.user
 

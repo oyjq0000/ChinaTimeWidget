@@ -34,13 +34,16 @@
 - **悬停提示**：完整日期 + 农历 + 干支时辰 + 节日/节气 + 假期倒计时 + 距下一节气 + 数九/三伏/物候 + 本地时间
 - 背景色自动适配任务栏（深色/浅色主题、Mica 材质采样）；explorer 重启自动对位；点击不抢焦点；**explorer 重启后托盘图标自动恢复**
 ### 日历面板（左键单击时钟打开/关闭）
-- 农历、节气、节日、干支纪年月日**与时辰**；今天强调色圆圈；周数列（可选）
+- **多月滚动卡片流**（优效日历式）：每个月是独立视觉块（月标题 + 周头 + 6×7 网格，块间分隔），
+  **滚轮连续滚动**浏览相邻月份（像素级平滑，可停在任意位置不回弹；滚动时顶部显示当前月份提示，
+  停止后当前月标题以强调色突出）；点月块标题逐级下钻年月选择器，方向键/卡片翻日跨月时视口自动滚动跟随
+- 农历、节气、节日、干支纪年月日**与时辰**；今天强调色圆圈；周数列（可选，每月块自带）
 - **当日详情卡片**（优效日历式）：单击某天，面板旁边弹出独立圆角卡片——大字日期（查看今天时为强调色）、节日/节气、**物候（七十二候）**、**数九/三伏**、休/班原因、假期倒计时**胶囊徽章**、**倒数日胶囊**、当天日程（可一键编辑）、
   **黄历**（宜/忌彩色标签·十二建星、冲煞·**二十八星宿**、纳音五行、值神黄道/黑道、**喜神/财神方位**、**彭祖百忌**）、**月相**、**每日一言**（古典名句按日轮换）、**年度进度条**（第几周/第几天/百分比）；
   查看**今天**时附**今日已过/剩余时长与当日进度条**；卡片上 `‹` `›` 逐日翻看，再点同天/Esc/× 收起
-- **年月选择器**：点标题逐级下钻（月历 → 选月 → 十年选年），`‹` `›`/滚轮按当前层级翻页，
+- **年月选择器**：点任意月块标题逐级下钻（月历 → 选月 → 十年选年），滚轮按当前层级翻页，
   点空白/Esc 收起——与 Windows 自带日历 / WinUI CalendarView / v-calendar 同款交互
-- **键盘导航**：方向键移日、PgUp/PgDn 翻月、`T` 回今天、`Enter` 打开当日卡片、Esc 逐级收起
+- **键盘导航**：方向键移日（跨月时视口滚动跟随）、PgUp/PgDn 翻月、`T` 回今天、`Enter` 打开当日卡片、Esc 逐级收起
 - **可拖动**：按住面板头部（大时间/日期区）拖动到任意位置，位置自动记忆（拔掉显示器等拓扑变化自动收回屏幕内）
 - **月历格**：农历小字常显（节日/节气当天不再被顶掉，第二行着色显示）、悬停高亮、休/班圆角角标、日程圆点
 - **日程备忘**：详情卡片上"+ 添加日程 / ✏ 编辑日程"图标按钮编辑（日期格不响应双击，连点浏览不误弹编辑窗），
@@ -81,6 +84,40 @@
   版本都保留（宁多勿丢），删掉不要的那条即可；首连/换表时只并集不删除，防误删
 - 同步表格自动带「解析（自动生成）」可读列；**请编辑「日程」列**（格式与 `agenda.txt` 一致）
 
+### MCP 接入（本地 AI 读写日程，面向开发者）
+
+以 **MCP（Model Context Protocol）stdio server** 形式把日程暴露给本地 AI 宿主（ZCode / Claude Desktop / Cursor 等）：
+让 AI「看看我这周有什么安排 / 把明天 15:00 的评审记到日历」成为一行配置的事。
+
+**架构（文件为中心，零 IPC，天然跨平台）**：AI 宿主把 `ChinaClockMcpBridge.exe` 作为 stdio 子进程拉起；
+读操作直接解析 `agenda.txt`（主程序没运行也能用）；写入类工具（规划中）经校验→去重→原子写回同一文件，
+主程序提醒扫描（15 秒）检测 `LastWriteTime` 变化自动重载——提醒与面板无需重启即生效。
+macOS 端复用同一份协议与工具定义（bridge 换运行时各写一份即可）。
+
+数据目录解析顺序：`CHINA_CLOCK_DATA_DIR` 环境变量（测试/便携/双端共享用）> Windows `%APPDATA%\ChinaClock` >
+macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`。
+
+当前提供 3 个只读工具（入参一律结构化 `yyyy-MM-dd`，不接受自然语言日期——解析交给 AI）：
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `agenda_list` | `from` / `to`（默认今天起 7 天，窗口上限 60 天自动截断）、`kind`（all/once/yearly/lunar/countdown） | 窗口内全部日程（一次性/跨天/公历每年/农历每年自动展开到发生日）+ 全部未来倒数日；每条附 `ref`（agenda.txt 原始行） |
+| `agenda_search` | `query` | 全量关键词搜索（不分大小写），附 `ref` |
+| `agenda_next` | — | 下一条未开始的日程（今天已过点的时间日程不算，全天日程今天即算） |
+
+接入示例（把路径换成你的实际编译位置）：
+
+```json
+// ZCode/.mcp.json、Claude Desktop (claude_desktop_config.json)、Cursor 同构
+{ "mcpServers": {
+    "china-clock": { "command": "D:/path/ChinaClockMcpBridge.exe", "args": [] }
+} }
+// macOS：command 指向对应平台的 bridge 可执行文件；数据目录同上解析规则
+```
+
+协议实现为 MCP 最小子集：`initialize` / `tools/list` / `tools/call` / `ping`，JSON-RPC 2.0 行分帧 UTF-8；
+工具报错走 `isError:true` 的可读文本，调用方 AI 可自行修正重试。
+
 ## 安装与使用
 
 要求：Windows 10/11，.NET Framework 4.8（系统自带），无需管理员权限。
@@ -100,6 +137,7 @@
 | `Ctrl+Alt+C` | 全局热键：开/关日历面板 |
 | 悬停时钟 | 农历/节日/假期倒计时/节气倒数/数九三伏/本机时间提示 |
 | 单击面板某天 | 打开/收起当日详情卡片（连点浏览时卡片稳定跟随；卡片 `‹` `›` 逐日翻看，Esc 逐级收起） |
+| 滚轮（面板上） | 连续滚动浏览相邻月份，松手自动吸附对齐月界 |
 | 方向键 / PgUp / PgDn / T / Enter | 面板键盘导航：移日 / 翻月 / 回今天 / 开卡片 |
 | 点击面板标题（年月） | 逐级切换 月历 → 选月 → 选年 |
 | 卡片"+ 添加日程 / ✏ 编辑日程"按钮 | 编辑当日日程备忘 |
@@ -115,7 +153,7 @@
 |---|---|
 | `settings.ini` | 全部设置（时钟格式/主时区 MainTzId/第二时区/本地时间/周数/主题/强调色/点击行为/提醒提前量/全局热键等），由设置窗口维护 |
 | `holidays.txt` | 手动休/班配置，**优先级最高**：`休 2026-10-01 2026-10-08`、`班 2026-09-27` |
-| `agenda.txt` | 日程：`日期\|内容` / `开始 结束\|内容`（跨天） / `每年 MM-DD\|内容` / `农历 MM-DD\|内容` / `倒数 yyyy-MM-dd\|名称`，可加 `提前 N ` 前缀；内容开头可带 `HH:mm` |
+| `agenda.txt` | 日程：`日期\|内容` / `开始 结束\|内容`（跨天） / `每年 MM-DD\|内容` / `农历 MM-DD\|内容` / `倒数 yyyy-MM-dd\|名称`，可加 `提前 N ` 前缀；内容开头可带 `HH:mm`；前缀另接受英文别名 `yearly`/`solar`/`lunar`/`countdown`/`advance N`（大小写不敏感，MCP/跨平台脚本友好；写侧始终输出中文规范形） |
 | `holidays-cache.txt` | holiday-cn 在线数据缓存（自动维护） |
 | `feishu-sync-state.txt` | 飞书同步快照（自动维护，勿手改；删除后下次同步只增不删） |
 | `reminder-log.txt` | 日程提醒历史（含飞书同步通知） |
@@ -126,6 +164,7 @@
 
 ```
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
+  -win32icon:TaskbarChinaClock.ico ^
   -out:TaskbarChinaClock.exe -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll ^
   -r:C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll ^
   -r:C:\Windows\Microsoft.NET\assembly\GAC_MSIL\UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll ^
@@ -133,7 +172,19 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
   TaskbarChinaClock.cs
 ```
 
-内置 138 项历法/黄历/星宿/物候/数九三伏/倒数日/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照）自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+内置 148 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照）/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+
+MCP bridge 另编一份（target 为控制台 exe，仅依赖 System.dll）：
+
+```
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
+  -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
+```
+
+bridge 自带 33 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/JSON 往返/tools 字面量/数据目录 env 覆盖/工具层端到端）：`ChinaClockMcpBridge.exe --selftest`；
+另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/tools/call/坏 JSON/未知方法/EOF 共 18 项）。
+
+应用图标为中国红印章 + 10:10 指针：运行时托盘/窗体图标由 `AppIcon` 类按 16~64px 多尺寸逐档绘制；exe 文件图标用同款几何经 `make-ico.ps1` 生成 `TaskbarChinaClock.ico` 后以 `-win32icon` 编译期嵌入——改 logo 时改 `AppIcon.DrawMark` 后需重跑该脚本再重新编译。
 另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
 另有无鼠标视觉验证入口：`--show-panel` / `--settings` / `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片），
 以及调试入口 `--pretend-dock:left|top|right`（强制按指定停靠边定位，无需真的挪任务栏）。

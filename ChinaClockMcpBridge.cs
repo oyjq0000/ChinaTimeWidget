@@ -1,0 +1,976 @@
+// ChinaClockMcpBridge.cs — ChinaClock 日程 MCP bridge（stdio，Model Context Protocol）
+//
+// 定位（README「MCP 接入」）：AI 宿主（ZCode / Claude Desktop / Cursor…）把本程序作为 stdio
+// MCP server 拉起，让本地 AI 读取 ChinaClock 托盘时钟的日程/倒数日。文件为中心的架构：
+//   读 = 直接读 <数据目录>\agenda.txt（主程序没运行也可用）；
+//   写(M2) = 校验→去重→原子写同一文件；主程序提醒扫描（15s）检测 LastWriteTime 变化后自动
+//   Reload——全程无 IPC，Windows/macOS 语义一致（macOS 数据目录 ~/Library/Application Support/ChinaClock）。
+//
+// 协议实现为 MCP 最小子集：initialize / notifications/*（忽略）/ tools/list / tools/call / ping，
+// JSON-RPC 2.0，按行分帧（\n），UTF-8 无 BOM。未知方法回 -32601，坏帧回 -32700 后继续服务。
+// 工具入参一律结构化（yyyy-MM-dd / HH:mm），不接受自然语言日期——解析交给调用方 AI。
+//
+// 零第三方依赖（C# 5，与主程序同款系统自带编译器）：
+//   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
+//     -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
+//
+// 自测：ChinaClockMcpBridge.exe --selftest（镜像解析/窗口展开/协议编解码/路径解析，结果打印 stdout）
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+internal static class Program
+{
+    private const string ServerName = "china-clock-agenda";
+    private const string ServerVersion = "0.1.0";
+    // 支持的协议版本：客户端请求已知版本则原样回，否则用最新已知（官方兼容规则）
+    private static readonly string[] KnownProtocolVersions = { "2024-11-05", "2025-03-26", "2025-06-18" };
+    private static readonly string LatestProtocolVersion = "2025-06-18";
+
+    static int Main(string[] args)
+    {
+        if (Array.IndexOf(args, "--selftest") >= 0) { BridgeSelfTest.Run(); return 0; }
+        return Serve();
+    }
+
+    // ============================ stdio 服务循环 ============================
+
+    private static int Serve()
+    {
+        Stream stdin = Console.OpenStandardInput();
+        Stream stdout = Console.OpenStandardOutput();
+        while (true)
+        {
+            string line = ReadLine(stdin);
+            if (line == null) break; // EOF → 正常退出（宿主关闭进程）
+            if (line.Length == 0) continue;
+
+            object msg = Json.Parse(line);
+            var d = Json.Obj(msg);
+            bool hasId = d != null && d.ContainsKey("id");
+            object id = hasId ? d["id"] : null;
+            if (d == null)
+            {
+                if (line.Length > 0) Send(stdout, ErrResp(null, -32700, "Parse error: 不是合法的 JSON"));
+                continue;
+            }
+
+            string method = Json.Str(d, "method");
+            if (method == null) { if (hasId) Send(stdout, ErrResp(id, -32600, "Invalid Request: 缺少 method")); continue; }
+
+            // 通知（无 id）不回包；未知通知静默忽略（协议要求向前兼容）
+            if (!hasId) continue;
+
+            var p = Json.Obj(Json.Val(d, "params"));
+            switch (method)
+            {
+                case "initialize":
+                    string want = Json.Str(p, "protocolVersion");
+                    string ver = Array.IndexOf(KnownProtocolVersions, want) >= 0 ? want : LatestProtocolVersion;
+                    var result = new Dictionary<string, object>();
+                    result["protocolVersion"] = ver;
+                    result["capabilities"] = P("tools", P("listChanged", false));
+                    var info = new Dictionary<string, object>();
+                    info["name"] = ServerName;
+                    info["version"] = ServerVersion;
+                    result["serverInfo"] = info;
+                    result["instructions"] = "ChinaClock 托盘时钟日程桥：读侧工具查询 agenda.txt 里的日程/倒数日；"
+                        + "行格式 日期|内容，支持 每年/农历/倒数/提前N 前缀与 HH:mm 时间前缀（详见各工具描述）";
+                    Send(stdout, OkResp(id, result));
+                    break;
+
+                case "ping":
+                    Send(stdout, OkResp(id, new Dictionary<string, object>()));
+                    break;
+
+                case "tools/list":
+                    Send(stdout, OkResp(id, P("tools", AgendaTools.Descriptors())));
+                    break;
+
+                case "tools/call":
+                    Send(stdout, OkResp(id, AgendaTools.Call(p)));
+                    break;
+
+                default:
+                    Send(stdout, ErrResp(id, -32601, "Method not found: " + method));
+                    break;
+            }
+        }
+        return 0;
+    }
+
+    // 按行读 stdin：MCP stdio = 行分帧 JSON，UTF-8。手动按字节读再解码，
+    // 避免重定向流走系统控制台代码页（中文 Windows GBK 会烂中文）
+    private static string ReadLine(Stream s)
+    {
+        var buf = new List<byte>(512);
+        int c = s.ReadByte();
+        if (c < 0) return null;
+        while (c >= 0 && c != '\n') { if (c != '\r') buf.Add((byte)c); c = s.ReadByte(); }
+        string t = new UTF8Encoding(false).GetString(buf.ToArray());
+        return t.Trim(' ', '\ufeff');
+    }
+
+    private static void Send(Stream s, string json)
+    {
+        byte[] b = new UTF8Encoding(false).GetBytes(json + "\n");
+        s.Write(b, 0, b.Length);
+        s.Flush();
+    }
+
+    // ---- JSON-RPC 信封 ----
+
+    private static string OkResp(object id, object result) { return Serialize(Envelop(id, "result", result)); }
+    private static string ErrResp(object id, int code, string message)
+    {
+        var e = new Dictionary<string, object>();
+        e["code"] = code; e["message"] = message;
+        return Serialize(Envelop(id, "error", e));
+    }
+
+    private static Dictionary<string, object> Envelop(object id, string key, object val)
+    {
+        var m = new Dictionary<string, object>();
+        m["jsonrpc"] = "2.0";
+        m["id"] = id;
+        m[key] = val;
+        return m;
+    }
+
+    // 极小序列化器：Dictionary/List/string/bool/数值/null（响应拼装用；字符串转义复用 Json.Encode）
+    internal static string Serialize(object o)
+    {
+        var sb = new StringBuilder();
+        WriteVal(sb, o);
+        return sb.ToString();
+    }
+
+    private static void WriteVal(StringBuilder sb, object o)
+    {
+        if (o == null) { sb.Append("null"); return; }
+        if (o is string) { sb.Append(Json.Encode((string)o)); return; }
+        if (o is bool) { sb.Append((bool)o ? "true" : "false"); return; }
+        if (o is double)
+        {
+            double v = (double)o;
+            // 整数值去掉小数点（id/枚举数字保持整洁；JSON number 无 int/double 之分）
+            if (v == Math.Floor(v) && Math.Abs(v) < 9e15) sb.Append(((long)v).ToString(CultureInfo.InvariantCulture));
+            else sb.Append(v.ToString("R", CultureInfo.InvariantCulture));
+            return;
+        }
+        if (o is Dictionary<string, object>)
+        {
+            sb.Append('{');
+            bool first = true;
+            foreach (KeyValuePair<string, object> kv in (Dictionary<string, object>)o)
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append(Json.Encode(kv.Key)).Append(':');
+                WriteVal(sb, kv.Value);
+            }
+            sb.Append('}');
+            return;
+        }
+        if (o is List<object>)
+        {
+            sb.Append('[');
+            bool first = true;
+            foreach (object v in (List<object>)o)
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                WriteVal(sb, v);
+            }
+            sb.Append(']');
+            return;
+        }
+        // 其余类型兜底转字符串
+        sb.Append(Json.Encode(o.ToString()));
+    }
+
+    // 单键对象快捷构造
+    internal static Dictionary<string, object> Obj(string key, object val)
+    {
+        var d = new Dictionary<string, object>();
+        d[key] = val;
+        return d;
+    }
+    internal static Dictionary<string, object> P(string key, object val) { return Obj(key, val); }
+
+    // ============================ JSON（镜像主程序手写解析器，零依赖）============================
+
+    // 与 TaskbarChinaClock.cs 的 Json 类同源：Parse/Obj/Arr/Val/Str/Num/Encode
+    internal static class Json
+    {
+        public static object Parse(string s)
+        {
+            if (s == null) return null;
+            try
+            {
+                int i = 0;
+                object v = Value(s, ref i);
+                Ws(s, ref i);
+                return i == s.Length ? v : null; // 尾部有剩余内容 → 非法
+            }
+            catch { return null; }
+        }
+
+        public static Dictionary<string, object> Obj(object o) { return o as Dictionary<string, object>; }
+        public static List<object> Arr(object o) { return o as List<object>; }
+        public static object Val(Dictionary<string, object> d, string key)
+        {
+            if (d == null) return null;
+            object v;
+            return d.TryGetValue(key, out v) ? v : null;
+        }
+        public static string Str(Dictionary<string, object> d, string key) { return Val(d, key) as string; }
+        public static double Num(Dictionary<string, object> d, string key, double fallback)
+        {
+            object v = Val(d, key);
+            return v is double ? (double)v : fallback;
+        }
+
+        private static void Ws(string s, ref int i)
+        {
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+        }
+
+        private static object Value(string s, ref int i)
+        {
+            Ws(s, ref i);
+            if (i >= s.Length) throw new FormatException("eof");
+            char c = s[i];
+            if (c == '{') return ObjVal(s, ref i);
+            if (c == '[') return ArrVal(s, ref i);
+            if (c == '"') return StrVal(s, ref i);
+            if (Match(s, ref i, "true")) return true;
+            if (Match(s, ref i, "false")) return false;
+            if (Match(s, ref i, "null")) return null;
+            return NumVal(s, ref i);
+        }
+
+        private static bool Match(string s, ref int i, string lit)
+        {
+            if (i + lit.Length <= s.Length && s.Substring(i, lit.Length) == lit) { i += lit.Length; return true; }
+            return false;
+        }
+
+        private static object ObjVal(string s, ref int i)
+        {
+            var d = new Dictionary<string, object>();
+            i++;
+            Ws(s, ref i);
+            if (i < s.Length && s[i] == '}') { i++; return d; }
+            while (true)
+            {
+                Ws(s, ref i);
+                if (i >= s.Length || s[i] != '"') throw new FormatException("key");
+                string k = StrVal(s, ref i);
+                Ws(s, ref i);
+                if (i >= s.Length || s[i] != ':') throw new FormatException("colon");
+                i++;
+                d[k] = Value(s, ref i);
+                Ws(s, ref i);
+                if (i >= s.Length) throw new FormatException("obj-eof");
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == '}') { i++; return d; }
+                throw new FormatException("obj-sep");
+            }
+        }
+
+        private static object ArrVal(string s, ref int i)
+        {
+            var list = new List<object>();
+            i++;
+            Ws(s, ref i);
+            if (i < s.Length && s[i] == ']') { i++; return list; }
+            while (true)
+            {
+                list.Add(Value(s, ref i));
+                Ws(s, ref i);
+                if (i >= s.Length) throw new FormatException("arr-eof");
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == ']') { i++; return list; }
+                throw new FormatException("arr-sep");
+            }
+        }
+
+        private static string StrVal(string s, ref int i)
+        {
+            i++; // 开引号
+            var sb = new StringBuilder();
+            while (true)
+            {
+                if (i >= s.Length) throw new FormatException("str-eof");
+                char c = s[i++];
+                if (c == '"') return sb.ToString();
+                if (c != '\\') { sb.Append(c); continue; }
+                if (i >= s.Length) throw new FormatException("esc-eof");
+                char e = s[i++];
+                switch (e)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 > s.Length) throw new FormatException("u-eof");
+                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
+                        i += 4;
+                        break;
+                    default: throw new FormatException("esc");
+                }
+            }
+        }
+
+        private static object NumVal(string s, ref int i)
+        {
+            int start = i;
+            while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) i++;
+            double d;
+            if (!double.TryParse(s.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                throw new FormatException("num");
+            return d;
+        }
+
+        // 字符串字面量编码（序列化用）
+        public static string Encode(string s)
+        {
+            var sb = new StringBuilder("\"");
+            if (s != null)
+                foreach (char c in s)
+                {
+                    switch (c)
+                    {
+                        case '"': sb.Append("\\\""); break;
+                        case '\\': sb.Append("\\\\"); break;
+                        case '\n': sb.Append("\\n"); break;
+                        case '\r': sb.Append("\\r"); break;
+                        case '\t': sb.Append("\\t"); break;
+                        default:
+                            if (c < 0x20) sb.Append("\\u" + ((int)c).ToString("x4"));
+                            else sb.Append(c);
+                            break;
+                    }
+                }
+            sb.Append('"');
+            return sb.ToString();
+        }
+    }
+
+    // ============================ agenda.txt 镜像（与主程序 AgendaStore 同步维护）============================
+
+    // 行格式（同主程序，含英文别名——写侧仍输出中文规范形，别名供 AI/跨平台脚本生成）：
+    //   2026-11-05|提交周报            一次性
+    //   每年 05-20|结婚纪念日          公历每年重复（别名 yearly/solar）
+    //   农历 08-15|妈妈生日            农历每年重复（别名 lunar）
+    //   倒数 2027-06-07|高考           倒数日（别名 countdown）
+    //   2026-01-01 2026-01-05|出差     跨天日程
+    //   提前 3 2027-06-07|高考         提前 N 天提醒（别名 advance）
+    //   内容开头可带时间：2026-11-05|15:00 例会
+    internal static class AgendaCore
+    {
+        private static readonly Regex TimeRx = new Regex("^(\\d{1,2}:\\d{2})\\s*", RegexOptions.Compiled);
+        private static readonly Regex AdvanceRx = new Regex("^(?:提前|advance)\\s*(\\d{1,2})\\s*",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly ChineseLunisolarCalendar Lunar = new ChineseLunisolarCalendar();
+
+        public sealed class Item
+        {
+            public DateTime Date;
+            public int LunarMonth = -1, LunarDay = -1;
+            public int SolarMonth = -1, SolarDay = -1;
+            public string Text;
+            public string Time;                 // 行首 HH:mm 或 null
+            public bool Countdown;
+            public int AdvanceDays;             // 0=不提前
+            public DateTime EndDate;            // 跨天结束日；MinValue=单日
+            public int Seq;                     // 文件顺序
+            public string Raw;                  // agenda.txt 原始行（Trim 后）= ref
+
+            public bool Yearly { get { return LunarMonth > 0 || SolarMonth > 0; } }
+            public bool IsMultiDay { get { return EndDate > Date; } }
+        }
+
+        // 数据目录解析（环境变量 > 平台标准目录）。CHINA_CLOCK_DATA_DIR 供测试/便携/双端共享
+        public static string DataDir()
+        {
+            string env = Environment.GetEnvironmentVariable("CHINA_CLOCK_DATA_DIR");
+            if (!string.IsNullOrEmpty(env)) return env;
+            if (IsMac())
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    "Library", "Application Support", "ChinaClock");
+            if (Environment.OSVersion.Platform == PlatformID.Unix)
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".config", "ChinaClock");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChinaClock");
+        }
+
+        public static string AgendaPath() { return Path.Combine(DataDir(), "agenda.txt"); }
+
+        // Mono/跨平台探测：PlatformID.MacOSX 或 Unix 值域（128/4/6 为 Mono 历史值）
+        private static bool IsMac()
+        {
+            PlatformID p = Environment.OSVersion.Platform;
+            return p == PlatformID.MacOSX || (int)p == 6 || (int)p == 4;
+        }
+
+        // 读取并解析全部条目（文件顺序；坏行跳过计数而非整体失败——学 mcp-calendar）
+        public static List<Item> LoadAll()
+        {
+            var list = new List<Item>();
+            string[] raw;
+            try { raw = File.ReadAllLines(AgendaPath()); }
+            catch { return list; } // 文件不存在/被占用 → 空集（读侧永远可用）
+            var seen = new HashSet<string>();
+            int seq = 0;
+            foreach (string r in raw)
+            {
+                string t = r.Trim();
+                if (t.Length == 0 || t.StartsWith("#")) continue;
+                Item it = ParseLine(t);
+                if (it == null) continue;
+                if (!seen.Add(t)) continue; // 与主程序 FilterLines 同语义：逐字去重
+                it.Raw = t; // 原始行 = ref（写操作定位用）
+                it.Seq = seq++;
+                list.Add(it);
+            }
+            return list;
+        }
+
+        // 剥离类型前缀并吞掉紧随空白（大小写不敏感；与主程序 CutPrefix 同语义）
+        private static bool CutPrefix(ref string s, string p)
+        {
+            if (!s.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return false;
+            s = s.Substring(p.Length).TrimStart();
+            return true;
+        }
+
+        // 单行解析（镜像主程序 AgendaStore.ParseLine，含英文别名；格式不符返回 null）
+        public static Item ParseLine(string line)
+        {
+            if (line == null) return null;
+            string t = line.Trim();
+            int i = t.IndexOf('|');
+            if (i <= 0) return null;
+            string left = t.Substring(0, i).Trim();
+            string text = t.Substring(i + 1).Trim();
+            if (text.Length == 0) return null;
+
+            var it = new Item();
+            Match adv = AdvanceRx.Match(left);
+            if (adv.Success)
+            {
+                it.AdvanceDays = int.Parse(adv.Groups[1].Value, CultureInfo.InvariantCulture);
+                left = left.Substring(adv.Length).Trim();
+            }
+            if (CutPrefix(ref left, "倒数") || CutPrefix(ref left, "countdown"))
+            {
+                DateTime cd;
+                if (!DateTime.TryParseExact(left, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out cd)) return null;
+                it.Countdown = true;
+                it.Date = cd.Date;
+            }
+            else if (CutPrefix(ref left, "农历") || CutPrefix(ref left, "lunar"))
+            {
+                int dash = left.IndexOf('-');
+                int m, d;
+                if (dash <= 0 || !int.TryParse(left.Substring(0, dash), out m) || !int.TryParse(left.Substring(dash + 1), out d)) return null;
+                if (m < 1 || m > 12 || d < 1 || d > 30) return null;
+                it.LunarMonth = m; it.LunarDay = d;
+            }
+            else if (CutPrefix(ref left, "每年") || CutPrefix(ref left, "公历") || CutPrefix(ref left, "yearly") || CutPrefix(ref left, "solar"))
+            {
+                int dash = left.IndexOf('-');
+                int m, d;
+                if (dash <= 0 || !int.TryParse(left.Substring(0, dash), out m) || !int.TryParse(left.Substring(dash + 1), out d)) return null;
+                if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+                it.SolarMonth = m; it.SolarDay = d;
+            }
+            else
+            {
+                int sp = left.IndexOf(' ');
+                string s1 = sp > 0 ? left.Substring(0, sp).Trim() : left;
+                DateTime d0;
+                if (!DateTime.TryParseExact(s1, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d0)) return null;
+                it.Date = d0.Date;
+                if (sp > 0)
+                {
+                    DateTime d2;
+                    if (!DateTime.TryParseExact(left.Substring(sp + 1).Trim(), "yyyy-MM-dd",
+                            CultureInfo.InvariantCulture, DateTimeStyles.None, out d2) || d2 < d0) return null;
+                    it.EndDate = d2.Date;
+                }
+                else it.EndDate = DateTime.MinValue;
+            }
+
+            Match tm = TimeRx.Match(text);
+            if (tm.Success)
+            {
+                it.Time = tm.Groups[1].Value;
+                text = text.Substring(tm.Length).Trim();
+                if (text.Length == 0) return null;
+            }
+            it.Text = text;
+            return it;
+        }
+
+        // 农历换算（与主程序 CalendarData.ToLunar 同语义，BCL 实现）
+        public static void LunarOf(DateTime d, out int y, out int m, out bool leap, out int day)
+        {
+            y = Lunar.GetYear(d);
+            m = Lunar.GetMonth(d);
+            day = Lunar.GetDayOfMonth(d);
+            int lm = Lunar.GetLeapMonth(y);
+            leap = lm != 0 && m == lm;
+            if (lm != 0 && m > lm) m--;
+        }
+
+        // 条目在 [from,to] 内的发生日（镜像主程序 OccursOn：农历条目不匹配闰月、倒数日不算日程）
+        public static List<DateTime> Occurrences(Item it, DateTime from, DateTime to)
+        {
+            var list = new List<DateTime>();
+            if (it.Countdown) return list;
+            for (DateTime d = from.Date; d <= to; d = d.AddDays(1))
+            {
+                if (OccursOn(it, d)) list.Add(d.Date);
+                if (list.Count > 400) break; // 防御：跨天区间异常超长
+            }
+            return list;
+        }
+
+        private static bool OccursOn(Item it, DateTime d)
+        {
+            if (it.Countdown) return false;
+            if (it.Yearly)
+            {
+                if (it.SolarMonth > 0) return d.Month == it.SolarMonth && d.Day == it.SolarDay;
+                int ly, lm, ld; bool leap;
+                LunarOf(d, out ly, out lm, out leap, out ld);
+                return !leap && lm == it.LunarMonth && ld == it.LunarDay;
+            }
+            DateTime end = it.EndDate > it.Date ? it.EndDate : it.Date;
+            return d >= it.Date && d <= end;
+        }
+
+        // 下一次未开始的发生日（agenda_next 用）：d>today 命中；d==today 时全天条目命中，
+        // 带时间条目仅当未到点（HH:mm 转分钟比较，避免 "9:30" 字典序误判）；370 天找不到返回 false
+        public static bool NextOccurrence(Item it, DateTime today, DateTime now, out DateTime hit)
+        {
+            int nowMin = now.Hour * 60 + now.Minute;
+            for (DateTime d = today.Date; d <= today.Date.AddDays(370); d = d.AddDays(1))
+            {
+                if (!OccursOn(it, d)) continue;
+                if (d > today.Date) { hit = d; return true; }
+                if (it.Time == null) { hit = d; return true; }
+                int colon = it.Time.IndexOf(':');
+                int hh, mm;
+                if (!int.TryParse(it.Time.Substring(0, colon), out hh) || !int.TryParse(it.Time.Substring(colon + 1), out mm))
+                {
+                    hit = d; return true; // 时间串异常（理论上不会）→ 保守按未开始
+                }
+                if (hh * 60 + mm > nowMin) { hit = d; return true; }
+            }
+            hit = DateTime.MinValue;
+            return false;
+        }
+
+        // 时间前缀正文（与主程序 LineText 对称）
+        public static string LineText(Item it) { return it.Time != null ? it.Time + " " + it.Text : it.Text; }
+    }
+
+    // ============================ MCP 工具（M1 读侧三个）============================
+
+    internal static class AgendaTools
+    {
+        // tools/list 静态描述（JSON 字面量；inputSchema 供宿主 UI/AI 生成结构化入参）
+        private const string ToolsJson =
+            "[" +
+            "{" +
+            "\"name\":\"agenda_list\"," +
+            "\"description\":\"查询 ChinaClock 日程。返回日期窗口内的全部日程（一次性/跨天区间/公历每年/农历每年自动展开到发生日）与全部未来倒数日；窗口超过 60 天自动截断到 60 天并提示。每条附 ref（agenda.txt 原始行），供写入类工具精确定位。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"from\":{\"type\":\"string\",\"description\":\"起始日期，格式 yyyy-MM-dd，默认今天\"}," +
+            "\"to\":{\"type\":\"string\",\"description\":\"结束日期（含当天），格式 yyyy-MM-dd，默认 from+6 天\"}," +
+            "\"kind\":{\"type\":\"string\",\"enum\":[\"all\",\"once\",\"yearly\",\"lunar\",\"countdown\"],\"description\":\"类型过滤，默认 all\"}" +
+            "}}}," +
+            "{" +
+            "\"name\":\"agenda_search\"," +
+            "\"description\":\"在全部日程/倒数日里按关键词搜索（匹配内容文本，不分大小写）。每条附 ref（agenda.txt 原始行）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"query\":{\"type\":\"string\",\"description\":\"关键词\"}" +
+            "},\"required\":[\"query\"]}}," +
+            "{" +
+            "\"name\":\"agenda_next\"," +
+            "\"description\":\"下一条未开始的日程（今天带时间且时间已过的不算，全天条目今天即算）。倒数日不参与本工具。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}" +
+            "]";
+
+        public static object Descriptors()
+        {
+            object parsed = Json.Parse(ToolsJson); // 复用 Json.Parse 预检字面量合法性
+            return parsed is List<object> ? (List<object>)parsed : new List<object>();
+        }
+
+        // tools/call 入口：永远返回 MCP result（{"content":[text],"isError":bool}），
+        // 输入错误也走 isError:true 的文本——调用方 AI 能读着错误自行修正，协议层不抛异常
+        public static object Call(Dictionary<string, object> p)
+        {
+            string name = Json.Str(p, "name");
+            var args = Json.Obj(Json.Val(p, "arguments"));
+            string text;
+            bool err = false;
+            try
+            {
+                if (name == "agenda_list") text = ToolList(args, out err);
+                else if (name == "agenda_search") text = ToolSearch(args, out err);
+                else if (name == "agenda_next") text = ToolNext();
+                else { text = "未知工具：" + (name ?? "(null)") + "。可用工具：agenda_list / agenda_search / agenda_next"; err = true; }
+            }
+            catch (Exception ex)
+            {
+                text = "工具执行失败：" + ex.Message;
+                err = true;
+            }
+            var item = new Dictionary<string, object>();
+            item["type"] = "text";
+            item["text"] = text;
+            var content = new List<object>();
+            content.Add(item);
+            var r = new Dictionary<string, object>();
+            r["content"] = content;
+            r["isError"] = err;
+            return r;
+        }
+
+        // 自测直调薄封装：绕过 MCP 信封只看文本
+        public static string CallText(string name, Dictionary<string, object> args)
+        {
+            var p = new Dictionary<string, object>();
+            p["name"] = name;
+            p["arguments"] = args;
+            var rd = (Dictionary<string, object>)Call(p);
+            var content = (List<object>)rd["content"];
+            return (string)((Dictionary<string, object>)content[0])["text"];
+        }
+
+        // ---- agenda_list ----
+        // 参数错误走 err=true（isError:true，调用方 AI 读文本自行修正）；空结果不算错误
+
+        private static string ToolList(Dictionary<string, object> args, out bool err)
+        {
+            err = false;
+            DateTime today = DateTime.Today;
+            DateTime from = today, to = today.AddDays(6);
+            string fromErr;
+            bool fromGiven = !string.IsNullOrEmpty(Json.Str(args, "from"));
+            bool toGiven = !string.IsNullOrEmpty(Json.Str(args, "to"));
+            if (!TryArgDate(args, "from", ref from, out fromErr)) { err = true; return fromErr; }
+            if (!TryArgDate(args, "to", ref to, out fromErr)) { err = true; return fromErr; }
+            if (fromGiven && !toGiven) to = from.AddDays(6); // 缺省窗口跟随显式 from
+            if (to < from) { err = true; return "参数错误：to(" + to.ToString("yyyy-MM-dd") + ") 早于 from(" + from.ToString("yyyy-MM-dd") + ")。"; }
+            string clipped = null;
+            if ((to - from).TotalDays > 59) { to = from.AddDays(59); clipped = "（窗口超 60 天，已截断至 " + to.ToString("yyyy-MM-dd") + "）"; }
+
+            string kind = Json.Str(args, "kind");
+            if (string.IsNullOrEmpty(kind)) kind = "all";
+            if (kind != "all" && kind != "once" && kind != "yearly" && kind != "lunar" && kind != "countdown")
+            {
+                err = true;
+                return "参数错误：kind 只支持 all/once/yearly/lunar/countdown，收到 \"" + kind + "\"。";
+            }
+
+            List<AgendaCore.Item> items = AgendaCore.LoadAll();
+            var sb = new StringBuilder();
+
+            if (kind == "countdown")
+            {
+                AppendCountdowns(sb, items, true);
+                return sb.Length == 0 ? "无未来倒数日。" : sb.ToString();
+            }
+
+            sb.Append("日程 ").Append(from.ToString("yyyy-MM-dd")).Append(" ~ ").Append(to.ToString("yyyy-MM-dd"))
+              .Append("（kind=").Append(kind).Append("）").AppendLine(clipped ?? "");
+            int n = 0;
+            foreach (AgendaCore.Item it in items)
+            {
+                if (it.Countdown) continue;
+                if (kind == "once" && it.Yearly) continue; // once 含跨天（同属一次性日程家族）
+                if (kind == "yearly" && it.SolarMonth <= 0) continue;
+                if (kind == "lunar" && it.LunarMonth <= 0) continue;
+                List<DateTime> occ = AgendaCore.Occurrences(it, from, to);
+                foreach (DateTime d in occ) { AppendRow(sb, ++n, it, d); }
+            }
+            if (n == 0) sb.Append("窗口内无日程。");
+            if (kind == "all") AppendCountdowns(sb, items, false);
+            return sb.ToString();
+        }
+
+        // 倒数日段（不限窗口，未来目标全部列出；showTitle=false 时仅在有内容时输出）
+        private static void AppendCountdowns(StringBuilder sb, List<AgendaCore.Item> items, bool standalone)
+        {
+            DateTime today = DateTime.Today;
+            var hit = new List<AgendaCore.Item>();
+            foreach (AgendaCore.Item it in items)
+                if (it.Countdown && it.Date >= today) hit.Add(it);
+            if (hit.Count == 0) return;
+            if (standalone) sb.Append("倒数日（剩余天数）：");
+            else sb.Append("倒数日：");
+            sb.AppendLine();
+            foreach (AgendaCore.Item it in hit)
+            {
+                int left = (int)(it.Date - today).TotalDays;
+                sb.Append("- ").Append(it.Date.ToString("yyyy-MM-dd")).Append(" ").Append(it.Text)
+                  .Append("（剩余 ").Append(left).Append(left == 1 ? " 天）" : " 天）");
+                if (it.AdvanceDays > 0) sb.Append(" [提前").Append(it.AdvanceDays).Append("天提醒]");
+                sb.AppendLine();
+                sb.Append("  ref=").Append(it.Raw).AppendLine();
+            }
+        }
+
+        // 单行条目渲染：日期(星期) 时间 内容 [类型标记] + ref
+        private static void AppendRow(StringBuilder sb, int n, AgendaCore.Item it, DateTime d)
+        {
+            sb.Append(n).Append(". ");
+            if (it.IsMultiDay)
+                sb.Append(d.ToString("yyyy-MM-dd")).Append("~").Append(it.EndDate.ToString("yyyy-MM-dd"));
+            else
+                sb.Append(d.ToString("yyyy-MM-dd"));
+            sb.Append('(').Append(WeekCn(d)).Append(") ");
+            if (it.Time != null) sb.Append(it.Time).Append(' ');
+            sb.Append(it.Text);
+            sb.Append(" [");
+            if (it.Yearly) sb.Append(it.LunarMonth > 0 ? "农历每年 " + it.LunarMonth.ToString("00-") + it.LunarDay.ToString("00")
+                                                     : "每年公历 " + it.SolarMonth.ToString("00-") + it.SolarDay.ToString("00"));
+            else if (it.IsMultiDay) sb.Append("跨天");
+            else sb.Append("一次性");
+            sb.Append(']');
+            if (it.AdvanceDays > 0) sb.Append(" [提前").Append(it.AdvanceDays).Append("天提醒]");
+            sb.AppendLine();
+            sb.Append("   ref=").Append(it.Raw).AppendLine();
+        }
+
+        private static string WeekCn(DateTime d) { return "日一二三四五六"[(int)d.DayOfWeek].ToString(); }
+
+        private static bool TryArgDate(Dictionary<string, object> args, string key, ref DateTime val, out string err)
+        {
+            err = null;
+            string s = Json.Str(args, key);
+            if (string.IsNullOrEmpty(s)) return true; // 缺省 → 保持调用方默认
+            DateTime d;
+            if (!DateTime.TryParseExact(s.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d))
+            {
+                err = "参数错误：" + key + " 需为 yyyy-MM-dd 格式（如 2026-12-01），收到 \"" + s + "\"。不接受自然语言日期。";
+                return false;
+            }
+            val = d;
+            return true;
+        }
+
+        // ---- agenda_search ----
+
+        private static string ToolSearch(Dictionary<string, object> args, out bool err)
+        {
+            err = false;
+            string q = Json.Str(args, "query");
+            if (string.IsNullOrEmpty(q))
+            {
+                err = true;
+                return "参数错误：query 必填（关键词）。";
+            }
+            List<AgendaCore.Item> items = AgendaCore.LoadAll();
+            var sb = new StringBuilder();
+            int n = 0;
+            foreach (AgendaCore.Item it in items)
+            {
+                if (it.Text.IndexOf(q.Trim(), StringComparison.OrdinalIgnoreCase) < 0) continue;
+                n++;
+                if (it.Countdown)
+                {
+                    int left = (int)(it.Date - DateTime.Today).TotalDays;
+                    sb.Append(n).Append(". ").Append(it.Date.ToString("yyyy-MM-dd")).Append(" ").Append(it.Text)
+                      .Append(" [倒数日").Append(left >= 0 ? " 剩余" + left + "天" : " 已过期]").AppendLine("]");
+                }
+                else
+                {
+                    List<DateTime> occ = AgendaCore.Occurrences(it, DateTime.Today, DateTime.Today.AddDays(370));
+                    string when = occ.Count > 0 ? occ[0].ToString("yyyy-MM-dd") : it.Date.ToString("yyyy-MM-dd");
+                    sb.Append(n).Append(". ").Append(when);
+                    if (it.IsMultiDay) sb.Append("~").Append(it.EndDate.ToString("yyyy-MM-dd"));
+                    if (it.Time != null) sb.Append(' ').Append(it.Time);
+                    sb.Append(' ').Append(it.Text).Append(" [").Append(it.Yearly ? (it.LunarMonth > 0 ? "农历每年" : "每年公历") : (it.IsMultiDay ? "跨天" : "一次性")).AppendLine("]");
+                }
+                sb.Append("   ref=").Append(it.Raw).AppendLine();
+            }
+            return n == 0 ? "无匹配日程：\"" + q + "\"。" : sb.ToString();
+        }
+
+        // ---- agenda_next ----
+
+        private static string ToolNext()
+        {
+            DateTime now = DateTime.Now;
+            DateTime today = now.Date;
+            AgendaCore.Item best = null;
+            DateTime bestD = DateTime.MinValue;
+            foreach (AgendaCore.Item it in AgendaCore.LoadAll())
+            {
+                if (it.Countdown) continue;
+                DateTime hit;
+                if (!AgendaCore.NextOccurrence(it, today, now, out hit)) continue;
+                if (best == null || hit < bestD || (hit == bestD && it.Seq < best.Seq)) { best = it; bestD = hit; }
+            }
+            if (best == null) return "近期（370 天内）没有日程。";
+            var sb = new StringBuilder("下一条日程：");
+            sb.AppendLine();
+            AppendRow(sb, 1, best, bestD);
+            int days = (int)(bestD - today).TotalDays;
+            sb.Append("距今天 ").Append(days == 0 ? "0（今天）" : days.ToString());
+            if (best.Time != null) sb.Append("，").Append(best.Time).Append(" 开始");
+            sb.Append("。");
+            return sb.ToString();
+        }
+    }
+
+    // ============================ bridge 自测 ============================
+
+    // 镜像主程序 --selftest 风格：Check 累计、ALL PASS 收口。覆盖：
+    // 别名解析 / 有效行过滤 / 窗口展开（一次性/跨天/公历每年/农历每年）/ 倒数日 /
+    // agenda_next 未开始语义 / JSON 往返与序列化 / 数据目录环境变量覆盖
+    internal static class BridgeSelfTest
+    {
+        private static readonly List<string> Lines = new List<string>();
+
+        public static void Run()
+        {
+            int fails = 0;
+
+            // ---- 解析镜像（含别名，与主程序自测同组样例）----
+            AgendaCore.Item p1 = AgendaCore.ParseLine("countdown 2027-06-07|高考");
+            Check(ref fails, "别名 countdown=倒数", p1 != null && p1.Countdown && p1.Date == new DateTime(2027, 6, 7) && p1.Text == "高考",
+                p1 == null ? "(null)" : p1.Text);
+            AgendaCore.Item p2 = AgendaCore.ParseLine("lunar 08-15|妈妈生日");
+            Check(ref fails, "别名 lunar=农历每年", p2 != null && p2.LunarMonth == 8 && p2.LunarDay == 15 && p2.Yearly,
+                p2 == null ? "(null)" : p2.LunarMonth + "/" + p2.LunarDay);
+            AgendaCore.Item p3 = AgendaCore.ParseLine("yearly 05-20|15:00 纪念日");
+            Check(ref fails, "别名 yearly=公历每年+时间", p3 != null && p3.SolarMonth == 5 && p3.SolarDay == 20 && p3.Time == "15:00",
+                p3 == null ? "(null)" : p3.SolarMonth + "/" + p3.SolarDay + " " + (p3.Time ?? ""));
+            AgendaCore.Item p4 = AgendaCore.ParseLine("solar 05-20|纪念日");
+            Check(ref fails, "别名 solar=公历每年", p4 != null && p4.SolarMonth == 5 && p4.SolarDay == 20,
+                p4 == null ? "(null)" : p4.SolarMonth + "/" + p4.SolarDay);
+            AgendaCore.Item p5 = AgendaCore.ParseLine("advance 3 2027-06-07|高考");
+            Check(ref fails, "别名 advance=提前", p5 != null && p5.AdvanceDays == 3 && p5.Date == new DateTime(2027, 6, 7),
+                p5 == null ? "(null)" : "advance" + p5.AdvanceDays);
+            AgendaCore.Item p6 = AgendaCore.ParseLine("Advance 2 Countdown 2028-06-07|高考");
+            Check(ref fails, "别名 组合且大小写不敏感", p6 != null && p6.AdvanceDays == 2 && p6.Countdown && p6.Text == "高考",
+                p6 == null ? "(null)" : (p6.Countdown ? "countdown" : "") + "advance" + p6.AdvanceDays);
+            AgendaCore.Item p7 = AgendaCore.ParseLine("2026-01-01 2026-01-05|出差");
+            Check(ref fails, "跨天区间解析", p7 != null && p7.IsMultiDay && p7.EndDate == new DateTime(2026, 1, 5),
+                p7 == null ? "(null)" : "跨天");
+            Check(ref fails, "非法行=null", AgendaCore.ParseLine("随便一行") == null, "");
+            Check(ref fails, "注释行=null", AgendaCore.ParseLine("# 注释") == null, "");
+
+            // ---- 窗口展开（农历锚点对齐主程序自测：2026-08-15 农历 = 2026-09-25 中秋）----
+            AgendaCore.Item once = AgendaCore.ParseLine("2026-12-01|站会");
+            Check(ref fails, "一次性 窗口内命中", AgendaCore.Occurrences(once, new DateTime(2026, 11, 29), new DateTime(2026, 12, 5))
+                .Contains(new DateTime(2026, 12, 1)), "");
+            Check(ref fails, "一次性 窗口外不命中", AgendaCore.Occurrences(once, new DateTime(2026, 12, 2), new DateTime(2026, 12, 5)).Count == 0, "");
+            AgendaCore.Item multi = AgendaCore.ParseLine("2026-01-01 2026-01-05|出差");
+            Check(ref fails, "跨天 区间逐日=5", AgendaCore.Occurrences(multi, new DateTime(2026, 1, 1), new DateTime(2026, 1, 31)).Count == 5, "");
+            AgendaCore.Item solar = AgendaCore.ParseLine("yearly 01-01|元旦值班");
+            List<DateTime> so = AgendaCore.Occurrences(solar, new DateTime(2026, 12, 15), new DateTime(2027, 1, 15));
+            Check(ref fails, "公历每年 跨年窗口命中 2027-01-01", so.Count == 1 && so[0] == new DateTime(2027, 1, 1), "");
+            AgendaCore.Item lunar = AgendaCore.ParseLine("lunar 08-15|中秋家宴");
+            List<DateTime> lu = AgendaCore.Occurrences(lunar, new DateTime(2026, 9, 20), new DateTime(2026, 9, 30));
+            Check(ref fails, "农历每年 08-15 = 2026-09-25", lu.Count == 1 && lu[0] == new DateTime(2026, 9, 25),
+                lu.Count > 0 ? lu[0].ToString("yyyy-MM-dd") : "(无)");
+            AgendaCore.Item cd = AgendaCore.ParseLine("倒数 2027-06-07|高考");
+            Check(ref fails, "倒数日不产生日程发生日", AgendaCore.Occurrences(cd, new DateTime(2027, 6, 1), new DateTime(2027, 6, 30)).Count == 0, "");
+
+            // ---- 有效行过滤（注释/非法/去重）----
+            var raw = new List<string>();
+            raw.Add("# 头注释");
+            raw.Add("2026-12-01|站会");
+            raw.Add("2026-12-01|站会");
+            raw.Add("坏行");
+            raw.Add("");
+            var valid = new List<string>();
+            var seenRaw = new HashSet<string>();
+            foreach (string r in raw)
+            {
+                string t = r.Trim();
+                if (t.Length == 0 || t.StartsWith("#")) continue;
+                if (AgendaCore.ParseLine(t) == null) continue;
+                if (seenRaw.Add(t)) valid.Add(t);
+            }
+            Check(ref fails, "有效行过滤 注释/非法/去重", valid.Count == 1, "");
+
+            // ---- agenda_next 未开始语义（14:00 时点：15:00 算、09:00 不算，全天算）----
+            AgendaCore.Item eve = AgendaCore.ParseLine("2026-11-29|15:00 发布评审");
+            DateTime hitD;
+            bool got = AgendaCore.NextOccurrence(eve, new DateTime(2026, 11, 29), new DateTime(2026, 11, 29, 14, 0, 0), out hitD);
+            Check(ref fails, "next 今天时间未到 命中", got && hitD == new DateTime(2026, 11, 29), "");
+            bool skipped = AgendaCore.NextOccurrence(eve, new DateTime(2026, 11, 29), new DateTime(2026, 11, 29, 16, 0, 0), out hitD);
+            Check(ref fails, "next 今天时间已过 跳过", !skipped, "");
+            AgendaCore.Item allday = AgendaCore.ParseLine("2026-11-29|全天的事");
+            Check(ref fails, "next 全天今天即算", AgendaCore.NextOccurrence(allday, new DateTime(2026, 11, 29), new DateTime(2026, 11, 29, 23, 0, 0), out hitD), "");
+
+            // ---- JSON 往返与序列化 ----
+            object j = Json.Parse("{\"a\":[1,2.5,\"x\\n中文\",true,null],\"b\":{\"c\":\"\\u4e2d\"}}");
+            var jd = Json.Obj(j);
+            Check(ref fails, "JSON 解析 嵌套/转义/unicode", jd != null && Json.Str(Json.Obj(Json.Val(jd, "b")), "c") == "中"
+                && ((List<object>)Json.Val(jd, "a")).Count == 5, "");
+            Check(ref fails, "JSON 非法输入=null", Json.Parse("{\"a\":}") == null, "");
+            Check(ref fails, "JSON 序列化往返", Serialize(Json.Parse("{\"k\":\"值\\n\"}")) == "{\"k\":\"值\\n\"}", "");
+            Check(ref fails, "JSON 整数不带小数点", Serialize(Obj("id", 3.0)) == "{\"id\":3}", "");
+            Check(ref fails, "tools/list 字面量可解析且=3工具", ((List<object>)AgendaTools.Descriptors()).Count == 3, "");
+
+            // ---- 数据目录环境变量覆盖 ----
+            string tmp = Path.Combine(Path.GetTempPath(), "chinaclock-mcp-selftest");
+            Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp);
+            Check(ref fails, "数据目录 env 覆盖", AgendaCore.AgendaPath() == Path.Combine(tmp, "agenda.txt"), AgendaCore.AgendaPath());
+
+            // ---- 端到端（直接调工具层，不经 stdio；倒数日样例=今天+300 天，不锚死真实日期）----
+            string cdDate = DateTime.Today.AddDays(300).ToString("yyyy-MM-dd");
+            Directory.CreateDirectory(tmp);
+            File.WriteAllLines(Path.Combine(tmp, "agenda.txt"), new[]
+            {
+                "# 日程备忘",
+                "2026-12-01|15:00 发布评审",
+                "countdown " + cdDate + "|高考",
+                "lunar 08-15|妈妈生日",
+            });
+            string outList = AgendaTools.CallText("agenda_list", Obj("from", "2026-11-29"));
+            Check(ref fails, "agenda_list 含一次性+时间", outList.Contains("2026-12-01") && outList.Contains("15:00 发布评审"), "");
+            Check(ref fails, "agenda_list 含倒数日剩余天数", outList.Contains("高考") && outList.Contains("倒数日"), "");
+            Check(ref fails, "agenda_list 含 ref 原始行", outList.Contains("ref=2026-12-01|15:00 发布评审"), "");
+            string outNext = AgendaTools.CallText("agenda_next", new Dictionary<string, object>());
+            Check(ref fails, "agenda_next 返回最近一条", outNext.Contains("发布评审") || outNext.Contains("妈妈生日") || outNext.Contains("下一条"), "");
+            string outSearch = AgendaTools.CallText("agenda_search", Obj("query", "高考"));
+            Check(ref fails, "agenda_search 命中", outSearch.Contains(cdDate) && outSearch.Contains("ref=countdown " + cdDate + "|高考"), "");
+            string badKind = AgendaTools.CallText("agenda_list", Obj("kind", "xxx"));
+            Check(ref fails, "坏 kind → isError 提示", badKind.Contains("kind 只支持"), "");
+            string badDate = AgendaTools.CallText("agenda_list", Obj("from", "明天"));
+            Check(ref fails, "自然语言日期被拒绝", badDate.Contains("yyyy-MM-dd") && badDate.Contains("不接受自然语言"), "");
+            string badTool = AgendaTools.CallText("agenda_xxx", new Dictionary<string, object>());
+            Check(ref fails, "未知工具 → 提示可用工具", badTool.Contains("可用工具"), "");
+
+            try { Directory.Delete(tmp, true); } catch { }
+            Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", null);
+
+            foreach (string l in Lines) Console.WriteLine(l);
+            Console.WriteLine(fails == 0 ? "RESULT: ALL PASS (" + Lines.Count + " checks)" : "RESULT: " + fails + " FAILED");
+        }
+
+        private static void Check(ref int fails, string name, bool ok, string detail)
+        {
+            Lines.Add((ok ? "[PASS] " : "[FAIL] ") + name + (ok || detail.Length == 0 ? "" : " → " + detail));
+            if (!ok) fails++;
+        }
+    }
+}
