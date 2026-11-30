@@ -6796,6 +6796,7 @@ namespace ChinaClock
                 int cw = right is CheckBox ? right.GetPreferredSize(Size.Empty).Width : right.Width;
                 right.Location = new Point(_content.Width - padR - cw, _rowY + (rowH - right.Height) / 2);
                 _content.Controls.Add(right);
+                right.BringToFront(); // WinForms 后加的 z 序在底：说明 Label 若过长延伸到按钮 x 区会盖住按钮（MCP 行实测），右侧控件一律提到最上层
             }
 
             Label sep = new Label();
@@ -7218,7 +7219,7 @@ namespace ChinaClock
             // 拉起，直读/原子写 agenda.txt；本程序 15 秒内自动感知外部改动（见 README「MCP 接入」）。
             // 此处只提供一键复制接入配置——无需本程序放行任何权限
             RoundButton mcp = NewButton("复制接入配置", Scale(116), false);
-            AddRow("MCP 接入（本地 AI）", "复制 mcpServers 配置 JSON，粘贴到 ZCode/Claude Desktop/Cursor 即可让 AI 读写日程", mcp, false);
+            AddRow("MCP 接入（本地 AI）", "复制 mcpServers 配置 JSON，粘贴到 AI 宿主即可读写日程", mcp, false);
             mcp.Click += delegate
             {
                 try
