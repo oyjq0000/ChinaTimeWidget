@@ -21,24 +21,32 @@ foreach ($f in @($mainExe, $bridgeExe)) {
     if (-not (Test-Path -LiteralPath $f)) { throw ('Missing binary: ' + $f) }
 }
 
-# MCP config sample: path placeholder the user replaces with their deploy directory.
+# MCP config sample. Default install: no env override, so bridge and the GUI both
+# resolve the shared %APPDATA%\ChinaClock data directory (re-audit R08: a data-dir
+# env in the sample split AI and GUI onto two separate agenda sets). Portable users
+# add the env block themselves and set the SAME variable for the GUI (see README).
+# Must stay valid JSON: hosts parse it as-is.
 $bridgeJson = '{' + "`r`n" +
     '  "mcpServers": {' + "`r`n" +
     '    "tickumo-agenda": {' + "`r`n" +
     '      "command": "C:\\ChinaClock\\ChinaClockMcpBridge.exe",' + "`r`n" +
-    '      "args": [],' + "`r`n" +
-    '      "env": { "CHINA_CLOCK_DATA_DIR": "C:\\ChinaClock\\data" }' + "`r`n" +
+    '      "args": []' + "`r`n" +
     '    }' + "`r`n" +
     '  }' + "`r`n" +
     '}' + "`r`n"
 [IO.File]::WriteAllText((Join-Path $ArtifactDirectory 'mcp-config-sample.json'), $bridgeJson,
     (New-Object System.Text.UTF8Encoding($false)))
 
-# SHA256 manifest over everything we ship
+# SHA256 manifest driven by the SAME explicit payload list as the zip (re-audit R10:
+# hashing Get-ChildItem of the whole artifact dir listed CI logs that are not in the
+# zip, and a rerun could hash the previous zip into the new manifest).
+$payloadNames = @('TaskbarChinaClock.exe', 'ChinaClockMcpBridge.exe', 'mcp-config-sample.json')
 $hashLines = @()
-foreach ($f in @(Get-ChildItem -LiteralPath $ArtifactDirectory -File)) {
-    $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    $hashLines += ($hash + '  ' + $f.Name)
+foreach ($name in $payloadNames) {
+    $f = Join-Path $ArtifactDirectory $name
+    if (-not (Test-Path -LiteralPath $f)) { throw ('Missing payload file: ' + $f) }
+    $hash = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hashLines += ($hash + '  ' + $name)
 }
 [IO.File]::WriteAllLines((Join-Path $ArtifactDirectory 'SHA256SUMS.txt'), $hashLines,
     (New-Object System.Text.UTF8Encoding($false)))
@@ -53,5 +61,8 @@ Compress-Archive -Path (Join-Path $ArtifactDirectory 'TaskbarChinaClock.exe'),
                          (Join-Path $ArtifactDirectory 'SHA256SUMS.txt') `
     -DestinationPath $zipPath
 
+# The zip's own checksum, printed separately (it cannot live inside itself)
+$zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host ('release bundle: ' + $zipPath)
+Write-Host ('zip sha256: ' + $zipHash)
 Write-Host (($hashLines | Out-String).TrimEnd())

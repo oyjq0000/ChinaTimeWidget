@@ -203,7 +203,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
   TaskbarChinaClock.cs
 ```
 
-内置 171 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照）/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算·管理器行级合并·不变文化日期）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+内置 177 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照·规范形身份）/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算含春节前与过期缓存·管理器行级合并·不变文化日期）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
 
 MCP bridge 另编一份（target 为控制台 exe，仅依赖 System.dll）：
 
@@ -212,7 +212,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
   -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
 ```
 
-bridge 自带 64 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/**同日按时分排序**/JSON 往返/**JSON-RPC 数字类型**/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建·读取失败中止**/工具层端到端/**主时区跟随 settings.ini**）：`ChinaClockMcpBridge.exe --selftest`；
+bridge 自带 68 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/**同日按时分排序**/JSON 往返/**JSON-RPC 数字类型**/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建·读取失败中止·他人持锁时报占用**/工具层端到端/**主时区跟随 settings.ini·无配置回退北京时间**）：`ChinaClockMcpBridge.exe --selftest`；
 另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/三个读工具/写侧全链路 add→去重→dry_run→update→delete/坏 JSON/未知方法/EOF 共 26 项）。
 
 应用图标为「刻豆」橙色折角小豆子：运行时托盘/窗体图标由 `AppIcon` 按目标尺寸独立绘制，16/20px 使用简化细节。
@@ -225,9 +225,11 @@ bridge 自带 64 项自测（别名解析/窗口展开/农历锚点/next 未开�
 ### 更新本地部署
 
 「开机自启」注册的是**当前正在运行的那份 exe** 的完整路径（HKCU Run）：从 `%LocalAppData%\ChinaClock\` 副本运行时指向副本、
-从仓库目录运行时指向仓库 exe。因此直接重新编译仓库里的 exe **不会**让运行中的时钟更新，注册路径也不会跟着变。
+从仓库目录运行时指向仓库 exe。因此直接重新编译仓库里的 exe **不会**让运行中的时钟更新，注册路径也不会跟着变；
+`update-deploy.ps1` **不会**改动自启动注册——若之前注册的是仓库/旧目录路径，部署后在设置里重新开关一次「开机自启」即可指向部署副本。
 每次编译后运行 `update-deploy.ps1`（右键 → 使用 PowerShell 运行，或 `powershell -ExecutionPolicy Bypass -File update-deploy.ps1`），
-它会自动：校验新 exe → 停掉正在运行的时钟 → 覆盖副本（主程序 + MCP bridge）→ 重启；重启后的时钟注册的即是部署副本。
+它会自动：校验新 exe → 停掉正在运行的时钟 → 覆盖副本（主程序 + MCP bridge）→ 重启；
+bridge 被运行中的 AI 宿主占用时会跳过并提示（关闭宿主后重跑即可），时钟重启不受影响。
 **MCP 接入配置请指向部署副本目录下的 `ChinaClockMcpBridge.exe`**，避免升级后 AI 桥接到旧版或失效路径。
 
 ## 数据来源与致谢

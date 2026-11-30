@@ -592,6 +592,9 @@ internal static class Program
         // 时间前缀正文（与主程序 LineText 对称）
         public static string LineText(Item it) { return it.Time != null ? it.Time + " " + it.Text : it.Text; }
 
+        // yyyy-MM-dd（InvariantCulture 机器可读格式统一入口）
+        public static string ItDate(DateTime d) { return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); }
+
         // ============================ 写侧（M2）============================
 
         // 单条 → 规范行（镜像主程序 AgendaStore.BuildLine：倒数→每年(农历在前)→一次性；
@@ -646,37 +649,42 @@ internal static class Program
             return TryReadRawLines(out exists, out err) ?? new List<string>();
         }
 
-        // 与主程序共用的跨进程文件锁（审查 T01）：主程序写盘也拿同一把命名互斥体
+        // 与主程序共用的跨进程文件锁（审查 T01/R01）：读-改-写事务全程持锁。
         private static System.Threading.Mutex _fileLock;
-        public static IDisposable AcquireFileLock()
+        // 获取失败（超时/异常）acquired=false，调用方必须中止并报错——绝不 fail-open
+        // 无锁写盘（此前超时被忽略，两个写入口会在未持锁时互相覆盖）
+        public static IDisposable TryAcquireFileLock(out bool acquired)
         {
             if (_fileLock == null)
             {
                 try { _fileLock = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile"); } catch { }
             }
             bool held = false;
-            try { if (_fileLock != null) held = _fileLock.WaitOne(2000); } catch { }
-            return new LockGuard(_fileLock, held);
+            try { if (_fileLock != null) held = _fileLock.WaitOne(2000); } catch { held = false; }
+            if (!held) { acquired = false; return null; }
+            acquired = true;
+            return new LockGuard(_fileLock);
         }
 
         private sealed class LockGuard : IDisposable
         {
             private readonly System.Threading.Mutex _m;
-            private readonly bool _held;
-            public LockGuard(System.Threading.Mutex m, bool held) { _m = m; _held = held; }
-            public void Dispose() { try { if (_m != null && _held) _m.ReleaseMutex(); } catch { } }
+            public LockGuard(System.Threading.Mutex m) { _m = m; }
+            public void Dispose() { try { if (_m != null) _m.ReleaseMutex(); } catch { } }
         }
 
-        // 原子写：同目录唯一临时文件 + File.Replace（同目录加跨进程锁）；POSIX/特殊
-        // 文件系统上 Replace 不支持时回退覆盖拷贝（非原子，可接受——单用户桌面，
-        // 主程序读侧容忍半态行：坏行跳过）。返回 false=未落盘
+        // 原子写：同目录唯一临时文件 + File.Replace；POSIX/特殊文件系统上 Replace
+        // 不支持时回退覆盖拷贝（非原子，可接受——单用户桌面，主程序读侧容忍半态行：
+        // 坏行跳过）。返回 false=未落盘。
+        // 锁契约（审查 R01）：调用方必须在 TryAcquireFileLock 事务内调用本方法
+        //（Mutex 同线程可重入，外层已持锁时内层获取立即成功）——只在此处加锁会
+        // 退化成"写前才锁"，读改写之间仍有窗口
         public static bool WriteRawLines(List<string> lines)
         {
             try
             {
                 string path = AgendaPath();
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                using (AcquireFileLock())
                 {
                     string tmp = path + ".mcp-tmp-" + Guid.NewGuid().ToString("N");
                     File.WriteAllLines(tmp, lines.ToArray(), new UTF8Encoding(false));
@@ -727,16 +735,24 @@ internal static class Program
         {
             get
             {
-                string id = ReadMainTzId();
-                return string.IsNullOrEmpty(id) || id == "Local" ? "本机时区" : id;
+                string id = EffectiveId();
+                return id == "Local" ? "本机时区" : id;
             }
+        }
+
+        // 生效的时区 Id：未配置时与桌面端同默认（审查 R08——此前 bridge 回退系统时区、
+        // GUI 回退北京时间，同一台机器两边"今天"可能差一天）
+        private static string EffectiveId()
+        {
+            string id = ReadMainTzId();
+            return string.IsNullOrEmpty(id) ? "China Standard Time" : id;
         }
 
         private static TimeZoneInfo Zone
         {
             get
             {
-                string id = ReadMainTzId();
+                string id = EffectiveId();
                 if (_zone == null || _requested != id) { _requested = id; _zone = Resolve(id); }
                 return _zone;
             }
@@ -772,9 +788,12 @@ internal static class Program
 
         private static TimeZoneInfo Resolve(string id)
         {
-            if (string.IsNullOrEmpty(id) || id == "Local") { try { return TimeZoneInfo.Local; } catch { return null; } }
-            try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
-            catch { try { return TimeZoneInfo.Local; } catch { return null; } } // Id 失效回退本机（与桌面同策略）
+            if (id == "Local") { try { return TimeZoneInfo.Local; } catch { return null; } }
+            // 与桌面 MainClock 同策略（审查 R08）：配置的 Id 失效 → 北京时间 → UTC，
+            // 不再各自回退不同时区
+            try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch { }
+            try { return TimeZoneInfo.FindSystemTimeZoneById("China Standard Time"); } catch { }
+            try { return TimeZoneInfo.Utc; } catch { return TimeZoneInfo.Local; }
         }
     }
 
@@ -1276,31 +1295,39 @@ internal static class Program
             string line = AgendaCore.BuildLine(it);
             bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
 
-            // 语义去重（别名/补位差异视为同一条）
-            string id = AgendaCore.Identity(it);
-            foreach (AgendaCore.Item old in AgendaCore.LoadAll())
+            // 读-改-写事务全程持锁（审查 R01）：此前读取在锁外，两个并发 add 各自
+            // 基于同一旧版本追加再依次写入，后写覆盖先写（丢日程）
+            bool lockOk;
+            using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
             {
-                if (AgendaCore.Identity(old) == id)
+                if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; }
+
+                // 语义去重（别名/补位差异视为同一条）
+                string id = AgendaCore.Identity(it);
+                foreach (AgendaCore.Item old in AgendaCore.LoadAll())
                 {
-                    err = true;
-                    return "已存在语义相同的日程，未重复写入。\n现有条目 ref=" + old.Raw
-                        + "\n如需修改请用 agenda_update(ref=...)。";
+                    if (AgendaCore.Identity(old) == id)
+                    {
+                        err = true;
+                        return "已存在语义相同的日程，未重复写入。\n现有条目 ref=" + old.Raw
+                            + "\n如需修改请用 agenda_update(ref=...)。";
+                    }
                 }
+
+                if (dry) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
+
+                // 审查 T02：读取失败 ≠ 空文件——中止写入而不是拿表头覆盖真实数据
+                bool exists; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                if (raw == null) { err = true; return "读取 agenda.txt 失败，未写入：" + readErr; }
+                bool fresh = !exists;
+                if (fresh) raw.AddRange(AgendaCore.FreshFileHeader);
+                raw.Add(line);
+                if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未写入。"; }
+                return "已写入。" + (fresh ? "（原文件不存在，已按格式规范新建）" : "")
+                    + "\n行：" + line + "\nref=" + line
+                    + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
             }
-
-            if (dry) return "dry_run 预览（未写入）：\n行：" + line + "\nref=" + line;
-
-            // 审查 T02：读取失败 ≠ 空文件——中止写入而不是拿表头覆盖真实数据
-            bool exists; string readErr;
-            List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
-            if (raw == null) { err = true; return "读取 agenda.txt 失败，未写入：" + readErr; }
-            bool fresh = !exists;
-            if (fresh) raw.AddRange(AgendaCore.FreshFileHeader);
-            raw.Add(line);
-            if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未写入。"; }
-            return "已写入。" + (fresh ? "（原文件不存在，已按格式规范新建）" : "")
-                + "\n行：" + line + "\nref=" + line
-                + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
         }
 
         // ---- agenda_delete ----
@@ -1308,20 +1335,25 @@ internal static class Program
         private static string ToolDelete(Dictionary<string, object> args, out bool err)
         {
             err = false;
-            bool exists; string readErr;
-            List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
-            if (raw == null) { err = true; return "读取 agenda.txt 失败，未删除：" + readErr; } // 审查 T02：不把读失败当空文件
-            string e;
-            List<string> hits = ResolveTargets(args, raw, out e);
-            if (e != null) { err = true; return e; }
-            bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
-            string preview = string.Join("\n", hits.ToArray());
+            bool lockOk;
+            using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
+            {
+                if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; } // 审查 R01：全程持锁
+                bool exists; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                if (raw == null) { err = true; return "读取 agenda.txt 失败，未删除：" + readErr; } // 审查 T02：不把读失败当空文件
+                string e;
+                List<string> hits = ResolveTargets(args, raw, out e);
+                if (e != null) { err = true; return e; }
+                bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
+                string preview = string.Join("\n", hits.ToArray());
 
-            if (dry) return "dry_run 预览（未删除）：\n" + preview;
-            raw.RemoveAll(delegate(string l) { return hits.Contains(l.Trim()) || hits.Contains(l); });
-            if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未删除。"; }
-            return "已删除 " + hits.Count + " 条：\n" + preview
-                + "\n主程序若在运行，15 秒内自动感知。";
+                if (dry) return "dry_run 预览（未删除）：\n" + preview;
+                raw.RemoveAll(delegate(string l) { return hits.Contains(l.Trim()) || hits.Contains(l); });
+                if (!AgendaCore.WriteRawLines(raw)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未删除。"; }
+                return "已删除 " + hits.Count + " 条：\n" + preview
+                    + "\n主程序若在运行，15 秒内自动感知。";
+            }
         }
 
         // ---- agenda_update ----
@@ -1329,63 +1361,74 @@ internal static class Program
         private static string ToolUpdate(Dictionary<string, object> args, out bool err)
         {
             err = false;
-            bool exists; string readErr;
-            List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
-            if (raw == null) { err = true; return "读取 agenda.txt 失败，未更新：" + readErr; } // 审查 T02
-            string e;
-            List<string> hits = ResolveTargets(args, raw, out e);
-            if (e != null) { err = true; return e; }
-            string oldLine = hits[0].Trim();
-
-            AgendaCore.Item old = AgendaCore.ParseLine(oldLine);
-            if (old == null) { err = true; return "定位行已无法解析（可能被手工改动），请用 agenda_list 重新获取。"; }
-
-            // 基于旧行构造新条目：显式参数覆盖，未传字段继承
-            var it = new AgendaCore.Item();
-            it.Date = old.Date; it.EndDate = old.EndDate;
-            it.LunarMonth = old.LunarMonth; it.LunarDay = old.LunarDay;
-            it.SolarMonth = old.SolarMonth; it.SolarDay = old.SolarDay;
-            it.Countdown = old.Countdown; it.AdvanceDays = old.AdvanceDays;
-            it.Text = old.Text; it.Time = old.Time;
-
-            bool hasDate = !string.IsNullOrEmpty(Json.Str(args, "date"));
-            if (hasDate && !NeedDate(args, "date", ref it.Date, out e)) { err = true; return e; }
-            if (it.Countdown || it.Yearly) it.EndDate = DateTime.MinValue; // 形态转换后旧区间失效，待 EndDateArg 重设
-            string text;
-            if (!NeedText(args, "text", old.Text, out text, out e)) { err = true; return e; }
-            if (text != null && text.Length > 0) it.Text = text;
-            if (!TimeArg(args, old.Time, out it.Time, out e)) { err = true; return e; }
-            if (!AdvanceArg(args, old.AdvanceDays, out it.AdvanceDays, out e)) { err = true; return e; }
-            if (!ShapeArg(args, it, hasDate, out e)) { err = true; return e; }
-            if (!EndDateArg(args, it, out e)) { err = true; return e; }
-            if (it.Text == null || it.Text.Length == 0) { err = true; return "参数错误：text 不能为空（空串仅用于清除 time）。"; }
-            if (!it.Countdown && !it.Yearly) { if (it.EndDate != DateTime.MinValue && it.EndDate < it.Date) it.EndDate = DateTime.MinValue; }
-
-            string newLine = AgendaCore.BuildLine(it);
-            bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
-
-            // 与“其他”条目的语义去重（自己除外）
-            string id = AgendaCore.Identity(it);
-            foreach (AgendaCore.Item other in AgendaCore.LoadAll())
+            bool lockOk;
+            using (IDisposable lk = AgendaCore.TryAcquireFileLock(out lockOk))
             {
-                if (other.Raw == oldLine) continue;
-                if (AgendaCore.Identity(other) == id)
-                { err = true; return "修改后与现有条目语义重复，未写入。\n现有条目 ref=" + other.Raw; }
-            }
+                if (!lockOk) { err = true; return "agenda.txt 正被其他写入方占用，本次操作未执行，请稍后重试。"; } // 审查 R01：全程持锁
+                bool exists; string readErr;
+                List<string> raw = AgendaCore.TryReadRawLines(out exists, out readErr);
+                if (raw == null) { err = true; return "读取 agenda.txt 失败，未更新：" + readErr; } // 审查 T02
+                string e;
+                List<string> hits = ResolveTargets(args, raw, out e);
+                if (e != null) { err = true; return e; }
+                string oldLine = hits[0].Trim();
 
-            if (dry) return "dry_run 预览（未写入）：\n旧行：" + oldLine + "\n新行：" + newLine;
-            if (newLine == oldLine) return "内容无变化（新行与旧行相同），未写入。";
+                AgendaCore.Item old = AgendaCore.ParseLine(oldLine);
+                if (old == null) { err = true; return "定位行已无法解析（可能被手工改动），请用 agenda_list 重新获取。"; }
 
-            bool replaced = false;
-            List<string> next = new List<string>();
-            foreach (string l in raw)
-            {
-                if (!replaced && hits.Contains(l)) { next.Add(newLine); replaced = true; continue; } // 重复行合并为一条
-                if (!hits.Contains(l)) next.Add(l);
+                // 基于旧行构造新条目：显式参数覆盖，未传字段继承
+                var it = new AgendaCore.Item();
+                it.Date = old.Date; it.EndDate = old.EndDate;
+                it.LunarMonth = old.LunarMonth; it.LunarDay = old.LunarDay;
+                it.SolarMonth = old.SolarMonth; it.SolarDay = old.SolarDay;
+                it.Countdown = old.Countdown; it.AdvanceDays = old.AdvanceDays;
+                it.Text = old.Text; it.Time = old.Time;
+
+                bool hasDate = !string.IsNullOrEmpty(Json.Str(args, "date"));
+                if (hasDate && !NeedDate(args, "date", ref it.Date, out e)) { err = true; return e; }
+                if (it.Countdown || it.Yearly) it.EndDate = DateTime.MinValue; // 形态转换后旧区间失效，待 EndDateArg 重设
+                string text;
+                if (!NeedText(args, "text", old.Text, out text, out e)) { err = true; return e; }
+                if (text != null && text.Length > 0) it.Text = text;
+                if (!TimeArg(args, old.Time, out it.Time, out e)) { err = true; return e; }
+                if (!AdvanceArg(args, old.AdvanceDays, out it.AdvanceDays, out e)) { err = true; return e; }
+                if (!ShapeArg(args, it, hasDate, out e)) { err = true; return e; }
+                if (!EndDateArg(args, it, out e)) { err = true; return e; }
+                if (it.Text == null || it.Text.Length == 0) { err = true; return "参数错误：text 不能为空（空串仅用于清除 time）。"; }
+                // 开始日期越过原结束日期时不再静默清空跨天（复审小项）——要求显式确认语义
+                if (!it.Countdown && !it.Yearly && it.EndDate != DateTime.MinValue && it.EndDate < it.Date)
+                {
+                    err = true;
+                    return "参数错误：新 date(" + AgendaCore.ItDate(it.Date) + ") 晚于原 end_date("
+                        + AgendaCore.ItDate(it.EndDate) + ")。请传 end_date=新结束日期保持跨天，或传 end_date=\"\" 明确改为单日。";
+                }
+
+                string newLine = AgendaCore.BuildLine(it);
+                bool dry = Json.Val(args, "dry_run") is bool && (bool)Json.Val(args, "dry_run");
+
+                // 与“其他”条目的语义去重（自己除外）
+                string id = AgendaCore.Identity(it);
+                foreach (AgendaCore.Item other in AgendaCore.LoadAll())
+                {
+                    if (other.Raw == oldLine) continue;
+                    if (AgendaCore.Identity(other) == id)
+                    { err = true; return "修改后与现有条目语义重复，未写入。\n现有条目 ref=" + other.Raw; }
+                }
+
+                if (dry) return "dry_run 预览（未写入）：\n旧行：" + oldLine + "\n新行：" + newLine;
+                if (newLine == oldLine) return "内容无变化（新行与旧行相同），未写入。";
+
+                bool replaced = false;
+                List<string> next = new List<string>();
+                foreach (string l in raw)
+                {
+                    if (!replaced && hits.Contains(l)) { next.Add(newLine); replaced = true; continue; } // 重复行合并为一条
+                    if (!hits.Contains(l)) next.Add(l);
+                }
+                if (!AgendaCore.WriteRawLines(next)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未更新。"; }
+                return "已更新。\n旧行：" + oldLine + "\n新行：" + newLine + "\nref=" + newLine
+                    + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
             }
-            if (!AgendaCore.WriteRawLines(next)) { err = true; return "写入 agenda.txt 失败（文件被占用或磁盘错误），未更新。"; }
-            return "已更新。\n旧行：" + oldLine + "\n新行：" + newLine + "\nref=" + newLine
-                + "\n主程序若在运行，15 秒内自动感知并参与提醒。";
         }
     }
 
@@ -1623,8 +1666,10 @@ internal static class Program
                 string upClear = AgendaTools.CallText("agenda_update", Multi("ref", "2027-02-01 2027-02-05|出差改签", "end_date", ""));
                 Check(ref fails, "end_date 空串=改回单日", upClear.Contains("已更新") && upClear.Contains("新行：2027-02-01|出差改签"), upClear);
 
-                // T12：agenda_next 同日比较时刻（09:00 早于 18:00，与文件顺序无关）
-                string tom = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd");
+                // T12：agenda_next 同日比较时刻（09:00 早于 18:00，与文件顺序无关）。
+                // 种子按 bridge 用的主时区"明天"生成——系统时区与主时区跨日时，
+                // 按 DateTime.Today 种子会让 09:00 在主时区当下已过点被正确跳过
+                string tom = MainTz.Now.Date.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘",
                     tom + "|18:00 晚场", tom + "|09:00 早场" });
                 string nxM = AgendaTools.CallText("agenda_next", new Dictionary<string, object>());
@@ -1637,7 +1682,38 @@ internal static class Program
             Check(ref fails, "MainTz 跟随 settings.ini", MainTz.Label == "UTC", MainTz.Label);
             File.Delete(Path.Combine(tmp3, "settings.ini"));
             MainTz.ResetForTest();
-            Check(ref fails, "无 settings.ini 回退本机时区", MainTz.Label == "本机时区", MainTz.Label);
+            // 审查 R08：未配置时与桌面端同默认北京时间（此前 bridge 回退系统时区，
+            // 跨时区机器上 AI 与 GUI 的"今天"会差一天）
+            Check(ref fails, "无 settings.ini 回退北京时间(与 GUI 同默认)", MainTz.Label == "China Standard Time", MainTz.Label);
+
+            // R01 锁严格性：另一线程持锁时写操作必须报"占用"，绝不无锁写入
+            {
+                System.Threading.Mutex held = null;
+                System.Threading.Thread holder = new System.Threading.Thread(new System.Threading.ThreadStart(delegate
+                {
+                    held = new System.Threading.Mutex(false, "Local\\ChinaClock_AgendaFile");
+                    if (held.WaitOne(3000)) { System.Threading.Thread.Sleep(4500); try { held.ReleaseMutex(); } catch { } }
+                    if (held != null) held.Dispose();
+                }));
+                holder.IsBackground = true;
+                holder.Start();
+                System.Threading.Thread.Sleep(800); // 确保 holder 已持锁
+                File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2026-12-01|站会" });
+                string busy = AgendaTools.CallText("agenda_add", Multi("date", "2027-09-01", "text", "并发不该写入"));
+                Check(ref fails, "他人持锁时 add 报占用不写入", busy.Contains("正被其他写入方占用")
+                    && !File.ReadAllText(Path.Combine(tmp3, "agenda.txt")).Contains("2027-09-01"), busy);
+                holder.Join(6000);
+                string afterBusy = AgendaTools.CallText("agenda_add", Multi("date", "2027-09-01", "text", "并发不该写入"));
+                Check(ref fails, "锁释放后 add 正常执行", afterBusy.Contains("已写入"), afterBusy);
+            }
+
+            // 复审小项：跨天把开始日期移过原结束日期 → 报错要求显式确认，不再静默清空
+            File.WriteAllLines(Path.Combine(tmp3, "agenda.txt"), new[] { "# 日程备忘", "2027-02-01 2027-02-05|出差" });
+            string conflict = AgendaTools.CallText("agenda_update", Multi("ref", "2027-02-01 2027-02-05|出差", "date", "2027-02-10"));
+            Check(ref fails, "date 越过原 end_date 报冲突不静默清空", conflict.Contains("end_date") && conflict.Contains("明确改为单日"), conflict);
+            string conflictOk = AgendaTools.CallText("agenda_update",
+                Multi("ref", "2027-02-01 2027-02-05|出差", "date", "2027-02-10", "end_date", "2027-02-12"));
+            Check(ref fails, "显式给 end_date 时正常更新", conflictOk.Contains("已更新") && conflictOk.Contains("新行：2027-02-10 2027-02-12|出差"), conflictOk);
 
             Environment.SetEnvironmentVariable("CHINA_CLOCK_DATA_DIR", tmp);
             try { Directory.Delete(tmp3, true); } catch { }

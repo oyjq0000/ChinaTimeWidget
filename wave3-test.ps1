@@ -13,12 +13,14 @@ public static class W {
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $dir = $PSScriptRoot
+$oldDataDir = $env:CHINA_CLOCK_DATA_DIR   # 保留调用者原值，退出时还原（审查 R11）
 
 # ---- 独立测试数据目录 ----
 $dataDir = Join-Path ([IO.Path]::GetTempPath()) ('chinaclock-wave3-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 $env:CHINA_CLOCK_DATA_DIR = $dataDir
 $spawned = @()
+$fail = $null
 try {
 
 # 日程种子：今天两条（一条带时间）、明天一条、公历每年、13 天后一条。
@@ -39,12 +41,18 @@ $p = Start-Process -FilePath (Join-Path $dir 'TaskbarChinaClock.exe') -ArgumentL
 $spawned += $p
 
 function Shot([string]$name, [int]$w, [int]$h, [int]$up) {
+  # 进程死了就别再截屏假装成功（审查 R11：此前不检查存活，截图全黑也输出 done）
+  foreach ($proc in $spawned) {
+    if ($proc.HasExited) { throw "clock process exited before $name (exit code $($proc.ExitCode))" }
+  }
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap($w, $h)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen($b.Width - $w, $b.Height - $h - $up, 0, 0, (New-Object System.Drawing.Size($w, $h)))
-  $bmp.Save((Join-Path $dir $name), [System.Drawing.Imaging.ImageFormat]::Png)
+  $out = Join-Path $dir $name
+  $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
   $g.Dispose(); $bmp.Dispose()
+  if (-not (Test-Path -LiteralPath $out)) { throw "screenshot not written: $name" }
   Write-Output "saved: $name"
 }
 
@@ -59,10 +67,14 @@ Shot 'n1-toast-2.png' 560 400 0
 Start-Sleep -Milliseconds 2500
 Shot 'n1-toast-3.png' 560 400 0
 
+} catch {
+  $fail = $_
 } finally {
   foreach ($proc in $spawned) { try { if (-not $proc.HasExited) { $proc.Kill() } } catch { } }
-  Remove-Item Env:CHINA_CLOCK_DATA_DIR -ErrorAction SilentlyContinue
+  if ($null -ne $oldDataDir) { $env:CHINA_CLOCK_DATA_DIR = $oldDataDir }
+  else { Remove-Item Env:CHINA_CLOCK_DATA_DIR -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 300
   try { Remove-Item -Recurse -Force $dataDir -ErrorAction Stop } catch { }
 }
+if ($fail -ne $null) { Write-Output ("FAILED: " + $fail.Message); exit 1 }
 Write-Output 'done'

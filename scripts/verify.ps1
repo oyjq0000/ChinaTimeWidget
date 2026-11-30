@@ -32,18 +32,28 @@ function Assert-PassingReport([string]$Label, [string]$Report, [int]$MinimumChec
     }
 }
 
-# ICO frame layout: "width x height" per directory entry (0 means 256).
-# Structural fingerprint used instead of byte hash (renderer bytes vary by OS/fonts).
+# ICO frame layout: "width x height:payload" per directory entry (0 means 256).
+# payload is "png" when the entry's data range is in bounds and PNG-signed, else
+# "bad" - directory headers alone must not pass (re-audit: payload validation).
 function Get-IcoFrameLayout([byte[]]$Bytes) {
     if ($Bytes.Length -lt 6) { return @('too-short') }
     $count = [BitConverter]::ToUInt16($Bytes, 4)
+    if ($count -le 0) { return @('no-frames') }
     $layout = @()
     for ($i = 0; $i -lt $count; $i++) {
         $e = 6 + 16 * $i
         if ($e + 16 -gt $Bytes.Length) { return @('truncated') }
         $w = $Bytes[$e]; if ($w -eq 0) { $w = 256 }
         $h = $Bytes[$e + 1]; if ($h -eq 0) { $h = 256 }
-        $layout += ("$w x $h")
+        $dataLen = [BitConverter]::ToUInt32($Bytes, $e + 8)
+        $dataOff = [BitConverter]::ToUInt32($Bytes, $e + 12)
+        $state = 'bad'
+        if ($dataLen -ge 8 -and $dataOff -gt 0 -and ([int64]$dataOff + $dataLen) -le $Bytes.Length) {
+            if ($Bytes[$dataOff] -eq 0x89 -and $Bytes[$dataOff + 1] -eq 0x50 -and $Bytes[$dataOff + 2] -eq 0x4E -and $Bytes[$dataOff + 3] -eq 0x47) {
+                $state = 'png'
+            }
+        }
+        $layout += ("$w x ${h}:$state")
     }
     return $layout
 }
@@ -110,7 +120,7 @@ try {
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
-    Assert-PassingReport 'Main self-test' $mainReport 171
+    Assert-PassingReport 'Main self-test' $mainReport 177
 
     # The existing bridge self-test always returns zero; its text is the verdict.
     $bridgeLines = @(& $bridgeExe --selftest)
@@ -118,7 +128,7 @@ try {
     $bridgeReport = $bridgeLines -join [Environment]::NewLine
     Save-Report 'bridge-selftest.txt' $bridgeReport
     if ($bridgeExit -ne 0) { throw ('Bridge self-test exited with code ' + $bridgeExit) }
-    Assert-PassingReport 'Bridge self-test' $bridgeReport 64
+    Assert-PassingReport 'Bridge self-test' $bridgeReport 68
 
     # The protocol script owns a temporary agenda directory, never the user's data.
     # It also reports failures as text rather than setting a failing exit code.

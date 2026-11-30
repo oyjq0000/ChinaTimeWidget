@@ -1,5 +1,8 @@
 # Update the deployed copy in %LocalAppData%\ChinaClock and restart the clock process.
 # (ASCII only: Windows PowerShell 5.1 reads BOM-less scripts as ANSI.)
+# Re-audit R09: a busy bridge EXE (AI host holding it open) must not abort the update
+# and leave the clock dead. Bridge copy is best-effort with a loud warning; the GUI
+# restart runs in a finally block so every failure path still restores a running clock.
 $ErrorActionPreference = 'Stop'
 
 $repoExe     = Join-Path $PSScriptRoot 'TaskbarChinaClock.exe'
@@ -22,38 +25,51 @@ for ($i = 0; $i -le $raw.Length - $needle.Length; $i++) {
 Write-Host ("repo exe contains new-layout marker: " + $found)
 if (-not $found) { throw 'repo exe does not look like the new version, aborting.' }
 
-# 1) Stop the old process
-$p = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue
-if ($p) {
-    Write-Host ("stopping old process PID " + $p.Id)
-    Stop-Process -Id $p.Id -Force
-    Wait-Process -Id $p.Id -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
+try {
+    # 1) Stop the old process
+    $p = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue
+    if ($p) {
+        Write-Host ("stopping old process PID " + $p.Id)
+        Stop-Process -Id $p.Id -Force
+        Wait-Process -Id $p.Id -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+    }
+
+    # 2) Overwrite the deployed copy (bridge included: MCP config points at the deploy
+    #    dir, so a main-only deploy silently strands the AI bridge)
+    Copy-Item $repoExe $deployExe -Force
+    $done = Get-Item $deployExe
+    Write-Host ("deployed: " + $done.FullName + "  size=" + $done.Length + "  mtime=" + $done.LastWriteTime)
+    if (Test-Path $repoBridge) {
+        try {
+            Copy-Item $repoBridge $deployBridge -Force
+            Write-Host ("deployed bridge: " + $deployBridge)
+        } catch {
+            # Busy bridge (AI host still running it): do NOT abort - restart the clock
+            # and tell the user how to finish the bridge update.
+            Write-Warning ('bridge not updated (file in use by an AI host): ' + $_.Exception.Message)
+            Write-Warning 'close the AI host (or the running ChinaClockMcpBridge.exe) and rerun this script to update the bridge.'
+        }
+    }
 }
-
-# 2) Overwrite the deployed copy (bridge included: MCP config points at the deploy dir,
-#    so a main-only deploy silently strands the AI bridge)
-Copy-Item $repoExe $deployExe -Force
-if (Test-Path $repoBridge) { Copy-Item $repoBridge $deployBridge -Force }
-$done = Get-Item $deployExe
-Write-Host ("deployed: " + $done.FullName + "  size=" + $done.Length + "  mtime=" + $done.LastWriteTime)
-if (Test-Path $deployBridge) { Write-Host ("deployed bridge: " + $deployBridge) }
-
-# 3) Start it again -- via WMI so the child is spawned by WmiPrvSE.exe (a system
-#    service) instead of inheriting this script's process tree. Start-Process
-#    children stay in the caller's job object: when the caller is an agent/IDE
-#    sandbox session, the freshly started clock gets killed along with that
-#    session (observed 2026-11-19: clock+calendar vanished hours after deploy,
-#    no crash events). WMI-created processes survive the caller.
-$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + $deployExe + '"' }
-# Win32_Process.Create 返回的字段是 ReturnValue（0=成功）+ ProcessId；ReturnCode 字段不存在（恒 $null，会误判失败）
-if ($r.ReturnValue -ne 0) { throw ('WMI create failed: ReturnValue=' + $r.ReturnValue) }
-Write-Host ("started via WMI: PID " + $r.ProcessId)
-Start-Sleep -Seconds 2
-$np = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue
-if ($np) {
-    Write-Host ("running: PID " + $np.Id + "  start=" + $np.StartTime)
-    Write-Host ("path: " + $np.Path)
-} else {
-    throw 'new process did not start'
+finally {
+    # 3) Restart the clock on EVERY path (success, bridge busy, or any mid-script error)
+    #    -- via WMI so the child is spawned by WmiPrvSE.exe (a system service) instead
+    #    of inheriting this script's process tree. Start-Process children stay in the
+    #    caller's job object: when the caller is an agent/IDE sandbox session, the
+    #    freshly started clock gets killed along with that session (observed
+    #    2026-11-19: clock+calendar vanished hours after deploy, no crash events).
+    #    WMI-created processes survive the caller.
+    $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + $deployExe + '"' }
+    # Win32_Process.Create 返回的字段是 ReturnValue（0=成功）+ ProcessId；ReturnCode 字段不存在（恒 $null，会误判失败）
+    if ($r.ReturnValue -ne 0) { throw ('WMI create failed: ReturnValue=' + $r.ReturnValue) }
+    Write-Host ("started via WMI: PID " + $r.ProcessId)
+    Start-Sleep -Seconds 2
+    $np = Get-Process TaskbarChinaClock -ErrorAction SilentlyContinue
+    if ($np) {
+        Write-Host ("running: PID " + $np.Id + "  start=" + $np.StartTime)
+        Write-Host ("path: " + $np.Path)
+    } else {
+        throw 'new process did not start'
+    }
 }
