@@ -1,4 +1,10 @@
-# 中国时间 · 任务栏时钟 + 日历面板 (ChinaTimeWidget)
+# 刻豆 · Tickumo
+
+<img src="docs/brand/icon.svg" alt="刻豆：橙色折角小豆子" width="112" height="112">
+
+**小小一颗，记着每一刻。**
+
+时钟 · 农历 · 日程。刻豆是一款轻量的 Windows 任务栏时钟与日历工具，原名「中国时间」。
 
 **A tiny Windows taskbar clock replacement that shows China Standard Time (UTC+8) by default, with a configurable timezone and a Chinese lunar calendar flyout** — 农历、节气、节日、干支、法定假日调休、日程备忘与提醒。
 
@@ -6,6 +12,8 @@
 单击日期还可查看**当日详情卡片**（农历/节日/假期/日程/黄历/物候/月相/每日一言）。
 任务栏停靠在 下/左/顶/右 均自动适配；本机时区≠主时区时，悬停提示与日历面板顶部自动附显**本地时间**（一致时自动隐藏防重复）。
 单文件 C# / WinForms，零第三方依赖，**不修改系统时区、不改任何系统设置**，退出程序立即恢复原样。
+
+[品牌图形、配色与名称说明](docs/brand/README.md)
 
 ## 截图
 
@@ -134,6 +142,13 @@ macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`�
 2. 双击运行（单实例），时钟即刻覆盖系统时钟；左键单击打开日历面板
 3. 右键时钟 →「设置…」调整全部选项；「开机自启」可一键注册（HKCU Run）
 
+### 从「中国时间」升级
+
+应用显示名称与图标已更新为「刻豆 / Tickumo」。为继续识别已有配置，仓库名 `ChinaTimeWidget`、
+可执行文件 `TaskbarChinaClock.exe` / `ChinaClockMcpBridge.exe`、`ChinaClock` 数据与部署目录、
+开机自启注册表值，以及 MCP 的 `china-clock` / `china-clock-agenda` 标识保持不变。
+更新程序后继续使用原来的设置、日程、飞书同步配置和 MCP 接入配置，无需搬迁数据。
+
 ### 设置窗口
 
 左侧分类导航（**外观 / 时钟 / 提醒与交互 / 假日与日程 / 数据与备份**）+ 右侧行式布局（标题 + 灰字说明 + 右侧控件），视觉跟随深浅色主题与强调色；改动**即时保存生效**（自定义时间格式、时区标签等文本框在失焦或回车后生效），无需点保存按钮。窗口头部可拖动，Esc 关闭。
@@ -168,6 +183,9 @@ macOS `~/Library/Application Support/ChinaClock` > Linux `~/.config/ChinaClock`�
 
 ## 构建与自测
 
+Windows 上可运行 `powershell -File scripts/verify.ps1` 一次完成图标生成、主程序与 MCP bridge 编译、三组现有自测；
+结果、图标预览与可执行文件保存在 `artifacts/windows/`。GitHub Actions 在 PR 与主线更新时执行同样的验证。
+
 零第三方依赖，使用 Windows 自带 .NET Framework 编译：
 
 ```
@@ -192,7 +210,9 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
 bridge 自带 53 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/JSON 往返/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建**/工具层端到端）：`ChinaClockMcpBridge.exe --selftest`；
 另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/三个读工具/写侧全链路 add→去重→dry_run→update→delete/坏 JSON/未知方法/EOF 共 26 项）。
 
-应用图标为中国红印章 + 10:10 指针：运行时托盘/窗体图标由 `AppIcon` 类按 16~64px 多尺寸逐档绘制；exe 文件图标用同款几何经 `make-ico.ps1` 生成 `TaskbarChinaClock.ico` 后以 `-win32icon` 编译期嵌入——改 logo 时改 `AppIcon.DrawMark` 后需重跑该脚本再重新编译。
+应用图标为「刻豆」橙色折角小豆子：运行时托盘/窗体图标由 `AppIcon` 按目标尺寸独立绘制，16/20px 使用简化细节。
+`make-ico.ps1` 直接复用源码中的 `AppIcon` 绘制实现，生成 `TaskbarChinaClock.ico`，供 `-win32icon` 编译期嵌入；
+修改 `AppIcon.DrawMark` 后运行 `powershell -File make-ico.ps1`，再重新编译程序。品牌 SVG 与使用说明见 [docs/brand](docs/brand/README.md)。
 另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
 另有无鼠标视觉验证入口：`--show-panel` / `--settings` / `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片），
 以及调试入口 `--pretend-dock:left|top|right`（强制按指定停靠边定位，无需真的挪任务栏）。

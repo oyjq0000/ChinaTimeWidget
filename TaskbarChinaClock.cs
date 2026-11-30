@@ -1,4 +1,4 @@
-// TaskbarChinaClock — 任务栏右下角中国时间时钟 + 点击弹出中国日历面板
+// 刻豆 · Tickumo — 任务栏时钟 + 中国农历与日程面板（TaskbarChinaClock）
 // 原理：Windows 11 不允许修改任务栏时钟的渲染内容，所以用一个外观一致、
 //       置顶且不抢焦点的小窗口精确覆盖在系统时钟上方，背景色取自任务栏
 //       本身，视觉上就像系统时钟被换成了中国时间（默认北京时间 UTC+8，
@@ -22,8 +22,21 @@ using System.Windows.Automation;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle(ChinaClock.Brand.FullName)]
+[assembly: System.Reflection.AssemblyProduct(ChinaClock.Brand.FullName)]
+[assembly: System.Reflection.AssemblyDescription(ChinaClock.Brand.Description)]
+
 namespace ChinaClock
 {
+    // 用户可见品牌集中维护；ChinaClock 的数据目录、协议及启动标识保持升级兼容。
+    internal static class Brand
+    {
+        public const string DisplayName = "刻豆";
+        public const string EnglishName = "Tickumo";
+        public const string FullName = DisplayName + " · " + EnglishName;
+        public const string Description = "时钟 · 农历 · 日程";
+    }
+
     internal static class Program
     {
         [DllImport("user32.dll")]
@@ -4947,7 +4960,7 @@ namespace ChinaClock
             if (Settings.FeishuTableApp.Length == 0)
             {
                 string tid, docUrl;
-                string appToken = FeishuApi.BitableCreate("中国时钟 · 日程同步", out tid, out docUrl);
+                string appToken = FeishuApi.BitableCreate(Brand.DisplayName + " · 日程同步", out tid, out docUrl);
                 if (appToken == null) return FeishuApi.LastError;
                 if (string.IsNullOrEmpty(tid)) tid = FeishuApi.BitableDefaultTable(appToken); // 兜底：列表取第一个
                 if (string.IsNullOrEmpty(tid)) return FeishuApi.LastError;
@@ -5249,7 +5262,7 @@ namespace ChinaClock
             btnDisconnect.Click += delegate
             {
                 if (MessageBox.Show("断开飞书同步并清除已保存的凭据？\n本地日程文件不受影响；云端表格保留（重新填入凭据可复用）。",
-                    "中国时间", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    Brand.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Settings.FeishuEnabled = false;
                 Settings.FeishuAppId = "";
                 Settings.FeishuSecretEnc = "";
@@ -6582,7 +6595,7 @@ namespace ChinaClock
         {
             _clock = clock;
             _accent = Settings.Accent;
-            Text = "中国时间 · 设置";
+            Text = Brand.DisplayName + " · 设置";
             Icon = AppIcon.Shared;          // 任务栏/Alt-Tab 处显示品牌图标
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -7136,7 +7149,7 @@ namespace ChinaClock
             hol.Click += delegate
             {
                 try { new HolidayOverrideForm().ShowDialog(this); }
-                catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, "中国时间"); }
+                catch (Exception ex) { MessageBox.Show("打开节假日配置失败：" + ex.Message, Brand.DisplayName); }
             };
 
             RoundButton ag = NewButton("管理…", Scale(96), false);
@@ -7144,7 +7157,7 @@ namespace ChinaClock
             ag.Click += delegate
             {
                 try { new AgendaManagerForm().ShowDialog(this); }
-                catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, "中国时间"); }
+                catch (Exception ex) { MessageBox.Show("打开日程管理失败：" + ex.Message, Brand.DisplayName); }
             };
 
             RoundButton fs = NewButton("飞书同步…", Scale(116), false);
@@ -7152,7 +7165,7 @@ namespace ChinaClock
             fs.Click += delegate
             {
                 try { new FeishuSyncForm().ShowDialog(this); }
-                catch (Exception ex) { MessageBox.Show("打开飞书同步失败：" + ex.Message, "中国时间"); }
+                catch (Exception ex) { MessageBox.Show("打开飞书同步失败：" + ex.Message, Brand.DisplayName); }
             };
         }
 
@@ -7172,14 +7185,14 @@ namespace ChinaClock
                 {
                     SaveFileDialog dlg = new SaveFileDialog();
                     dlg.Filter = "配置备份 (*.txt)|*.txt";
-                    dlg.FileName = "ChinaClock-备份-" + DateTime.Now.ToString("yyyyMMdd") + ".txt";
+                    dlg.FileName = Brand.DisplayName + "-备份-" + DateTime.Now.ToString("yyyyMMdd") + ".txt";
                     if (dlg.ShowDialog(this) == DialogResult.OK)
                     {
                         ConfigBundle.Export(dlg.FileName);
-                        MessageBox.Show("已导出到：\n" + dlg.FileName, "中国时间");
+                        MessageBox.Show("已导出到：\n" + dlg.FileName, Brand.DisplayName);
                     }
                 }
-                catch (Exception ex) { MessageBox.Show("导出失败：" + ex.Message, "中国时间"); }
+                catch (Exception ex) { MessageBox.Show("导出失败：" + ex.Message, Brand.DisplayName); }
             };
 
             RoundButton imp = NewButton("导入配置…", Scale(116), false);
@@ -7195,20 +7208,20 @@ namespace ChinaClock
                         if (ConfigBundle.Import(dlg.FileName))
                         {
                             if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
-                            MessageBox.Show("导入成功，设置已应用。", "中国时间");
+                            MessageBox.Show("导入成功，设置已应用。", Brand.DisplayName);
                             Retheme(); // 重建当前页 + 重载主题（导入可能改了主题/强调色）
                         }
-                        else MessageBox.Show("文件格式不符（缺少配置备份文件头或 settings 段）。", "中国时间");
+                        else MessageBox.Show("文件格式不符（缺少配置备份文件头或 settings 段）。", Brand.DisplayName);
                     }
                 }
-                catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message, "中国时间"); }
+                catch (Exception ex) { MessageBox.Show("导入失败：" + ex.Message, Brand.DisplayName); }
             };
 
             RoundButton reset = NewButton("恢复默认设置", Scale(120), false);
             AddRow("恢复默认设置", "仅重置设置项；日程、节假日与飞书同步配置不受影响", reset, true);
             reset.Click += delegate
             {
-                if (MessageBox.Show("恢复默认设置？\n日程、节假日与飞书同步配置不受影响。", "中国时间",
+                if (MessageBox.Show("恢复默认设置？\n日程、节假日与飞书同步配置不受影响。", Brand.DisplayName,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Settings.ResetToDefaults();
                 if (_clock != null && !_clock.IsDisposed) _clock.RefreshSettings();
@@ -7231,9 +7244,9 @@ namespace ChinaClock
                     MessageBox.Show(has
                         ? "已复制接入配置 JSON。\n\n粘贴到 AI 宿主的 MCP 配置（mcpServers）并重启宿主，\n即可对 AI 说「看看我这周有什么日程」。\n\nbridge 路径：" + bridge
                         : "已复制接入配置 JSON（其中 bridge 路径是占位符）。\n\n未在本程序目录找到 ChinaClockMcpBridge.exe——\n请按 README 编译后与本程序放同一目录，再重新复制。",
-                        "中国时间");
+                        Brand.DisplayName);
                 }
-                catch (Exception ex) { MessageBox.Show("复制失败：" + ex.Message, "中国时间"); }
+                catch (Exception ex) { MessageBox.Show("复制失败：" + ex.Message, Brand.DisplayName); }
             };
         }
 
@@ -7333,7 +7346,7 @@ namespace ChinaClock
             using (GraphicsPath p = UiDraw.RoundedPath(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), Scale(10)))
             using (Pen pen = new Pen(P.Border))
                 g.DrawPath(pen, p);
-            TextRenderer.DrawText(g, "中国时间 · 设置", _fHeader,
+            TextRenderer.DrawText(g, Brand.DisplayName + " · 设置", _fHeader,
                 new Rectangle(Scale(20), 0, _navW - Scale(40), _headH), P.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (_closeHot)
@@ -7377,10 +7390,8 @@ namespace ChinaClock
     }
 
     // ============================ 应用图标 ============================
-    // 品牌 logo：中国红印章 + 白色 10:10 时钟指针（“中国”与“时间”各占一半识别度）。
-    // 取代旧版“强调色实心圆点”——纯圆点无任何语义，托盘里与各类指示灯难以区分。
-    // 颜色固定用中国红，不随 settings.ini 的强调色变化：logo 是品牌标记，
-    // 强调色是界面可调主题，解耦后托盘/任务栏/Alt-Tab/资源管理器处视觉一致。
+    // 刻豆 / Tickumo 品牌图标：橙色折角豆子，固定品牌色，与可调界面强调色独立。
+    // make-ico.ps1 直接复用本类生成 EXE 图标，避免托盘与 EXE 的绘制实现分叉。
     internal static class AppIcon
     {
         // 托盘 100%~200% DPI 常用档（16/20/24/32）+ 窗体/Alt-Tab 大档（48/64）。
@@ -7394,8 +7405,15 @@ namespace ChinaClock
         // 组装多尺寸 ICO 字节流（PNG 帧格式，Vista+ 全支持；内联供自测校验帧结构）
         public static byte[] BuildIcoBytes()
         {
+            return BuildIcoBytes(FrameSizes);
+        }
+
+        // The export script supplies 128/256px frames as well; runtime uses six
+        // small frames to keep the tray/window icon lightweight.
+        public static byte[] BuildIcoBytes(int[] sizes)
+        {
             List<byte[]> frames = new List<byte[]>();
-            foreach (int s in FrameSizes)
+            foreach (int s in sizes)
             {
                 using (Bitmap b = new Bitmap(s, s))
                 {
@@ -7416,7 +7434,7 @@ namespace ChinaClock
                 int offset = 6 + 16 * frames.Count;          // 目录 + 各帧数据
                 for (int i = 0; i < frames.Count; i++)
                 {
-                    int s = FrameSizes[i];
+                    int s = sizes[i];
                     w.Write((byte)(s >= 256 ? 0 : s));       // 宽（0=256）
                     w.Write((byte)(s >= 256 ? 0 : s));       // 高
                     w.Write((byte)0);                        // 调色板色数（PNG 帧填 0）
@@ -7439,48 +7457,141 @@ namespace ChinaClock
                 return new Icon(ms);
         }
 
-        // 画 logo 本体：朱红渐变圆角方印章 + 白色指针（10:10 是钟表业经典开面，
-        // 两针对称上扬形似微笑）+ 中心轴点。大尺寸靠渐变提供体积感，小尺寸
-        // 指针/轴点有最小像素宽度兜底（s*比例 在 16px 下不足 1.5px 时取下限）
+        // Tickumo: orange folded-page bean on lavender. The 16/20px version
+        // removes the arm/feet and enlarges the face so the tray stays legible.
+        // Coordinates use a 128-unit canvas; docs/brand/*.svg share this geometry.
         public static void DrawMark(Graphics g, int size)
         {
-            float s = size;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-            // 印章：占画布 88%，圆角 28%，上浅下深朱红渐变（中国红/印泥红）
-            float side = s * 0.88f;
-            float x = (s - side) / 2f;
-            float radius = side * 0.28f;
-            using (GraphicsPath seal = RoundedPath(x, x, side, radius))
-            using (LinearGradientBrush br = new LinearGradientBrush(
-                new RectangleF(x, x, side, side),
-                Color.FromArgb(226, 84, 62), Color.FromArgb(172, 36, 22),
-                LinearGradientMode.Vertical))
-                g.FillPath(br, seal);
-
-            // 指针：时针指 10、分针指 2（角度自 12 点顺时针计）
-            float cx = s / 2f, cy = s / 2f;
-            const double hourAngle = 300.0 * Math.PI / 180.0;
-            const double minAngle = 60.0 * Math.PI / 180.0;
-            float hourLen = s * 0.22f, minLen = s * 0.32f;
-            float hx = cx + hourLen * (float)Math.Sin(hourAngle);
-            float hy = cy - hourLen * (float)Math.Cos(hourAngle);
-            float mx = cx + minLen * (float)Math.Sin(minAngle);
-            float my = cy - minLen * (float)Math.Cos(minAngle);
-            using (Pen hourPen = new Pen(Color.White, Math.Max(1.5f, s * 0.082f)))
-            using (Pen minPen = new Pen(Color.White, Math.Max(1.2f, s * 0.060f)))
+            GraphicsState state = g.Save();
+            try
             {
-                hourPen.StartCap = LineCap.Round; hourPen.EndCap = LineCap.Round;
-                minPen.StartCap = LineCap.Round; minPen.EndCap = LineCap.Round;
-                g.DrawLine(hourPen, cx, cy, hx, hy);
-                g.DrawLine(minPen, cx, cy, mx, my);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.ScaleTransform(size / 128f, size / 128f);
+                bool small = size <= 20;
+                Color ink = Color.FromArgb(41, 29, 54);
+                using (SolidBrush dark = new SolidBrush(ink))
+                using (SolidBrush orange = new SolidBrush(Color.FromArgb(255, 107, 40)))
+                using (SolidBrush lavender = new SolidBrush(Color.FromArgb(225, 214, 255)))
+                using (SolidBrush yellow = new SolidBrush(Color.FromArgb(255, 233, 137)))
+                using (Pen edge = new Pen(ink, small ? 5f : 3.6f))
+                {
+                    edge.LineJoin = LineJoin.Round;
+                    edge.StartCap = LineCap.Round;
+                    edge.EndCap = LineCap.Round;
+                    using (GraphicsPath tile = RoundedPath(7f, 7f, 114f, 25f))
+                        g.FillPath(lavender, tile);
+                    if (!small)
+                        using (GraphicsPath feet = FeetPath()) g.FillPath(dark, feet);
+                    using (GraphicsPath body = small ? SmallBodyPath() : BodyPath())
+                    {
+                        g.FillPath(orange, body);
+                        g.DrawPath(edge, body);
+                    }
+                    using (GraphicsPath fold = small ? SmallFoldPath() : FoldPath())
+                    {
+                        g.FillPath(yellow, fold);
+                        g.DrawPath(edge, fold);
+                    }
+                    if (small) g.FillEllipse(dark, 43f, 58f, 10f, 15f);
+                    else g.FillEllipse(dark, 46.5f, 57f, 9f, 14f);
+                    using (GraphicsPath wink = small ? SmallWinkPath() : WinkPath())
+                        g.FillPath(dark, wink);
+                }
             }
+            finally { g.Restore(state); }
+        }
 
-            // 中心轴点
-            float hubR = Math.Max(1f, s * 0.052f);
-            using (SolidBrush wb = new SolidBrush(Color.White))
-                g.FillEllipse(wb, cx - hubR, cy - hubR, hubR * 2f, hubR * 2f);
+        private static GraphicsPath FeetPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddBezier(33f, 97f, 32f, 102f, 27f, 107f, 30f, 110f);
+            p.AddBezier(30f, 110f, 33f, 114f, 42f, 113f, 45f, 109f);
+            p.AddLine(45f, 109f, 49f, 99f);
+            p.CloseFigure();
+            p.StartFigure();
+            p.AddLine(66f, 97f, 67f, 105f);
+            p.AddBezier(67f, 105f, 63f, 110f, 66f, 113f, 74f, 112f);
+            p.AddBezier(74f, 112f, 83f, 112f, 85f, 108f, 79f, 105f);
+            p.AddLine(79f, 105f, 77f, 94f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static GraphicsPath BodyPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddBezier(72f, 20f, 58f, 16f, 42f, 31f, 31f, 48f);
+            p.AddBezier(31f, 48f, 21f, 62f, 15f, 78f, 20f, 91f);
+            p.AddBezier(20f, 91f, 25f, 104f, 48f, 106f, 65f, 101f);
+            p.AddBezier(65f, 101f, 80f, 97f, 91f, 88f, 96f, 77f);
+            p.AddBezier(96f, 77f, 104f, 76f, 112f, 66f, 108f, 60f);
+            p.AddBezier(108f, 60f, 104f, 53f, 99f, 57f, 96f, 64f);
+            p.AddBezier(96f, 64f, 99f, 49f, 85f, 29f, 72f, 20f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static GraphicsPath FoldPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddBezier(72f, 20f, 72f, 30f, 69f, 38f, 75f, 42f);
+            p.AddBezier(75f, 42f, 79f, 46f, 90f, 45f, 96f, 52f);
+            p.AddBezier(96f, 52f, 92f, 39f, 82f, 26f, 72f, 20f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static GraphicsPath WinkPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddLine(66f, 61f, 79f, 57f);
+            p.AddBezier(79f, 57f, 80f, 57f, 80f, 59f, 79f, 62f);
+            p.AddBezier(79f, 62f, 78f, 68f, 69f, 69f, 69f, 63f);
+            p.AddLine(69f, 63f, 66f, 64f);
+            p.AddBezier(66f, 64f, 63f, 65f, 63f, 62f, 66f, 61f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static GraphicsPath SmallBodyPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddBezier(75f, 18f, 61f, 12f, 41f, 29f, 29f, 47f);
+            p.AddBezier(29f, 47f, 18f, 63f, 14f, 82f, 23f, 97f);
+            p.AddBezier(23f, 97f, 32f, 111f, 57f, 110f, 77f, 98f);
+            p.AddBezier(77f, 98f, 98f, 85f, 107f, 62f, 98f, 47f);
+            p.AddBezier(98f, 47f, 92f, 35f, 82f, 23f, 75f, 18f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static GraphicsPath SmallFoldPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddBezier(75f, 18f, 75f, 30f, 72f, 40f, 80f, 44f);
+            p.AddBezier(80f, 44f, 86f, 48f, 95f, 47f, 101f, 57f);
+            p.AddBezier(101f, 57f, 99f, 41f, 85f, 23f, 75f, 18f);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static GraphicsPath SmallWinkPath()
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddLine(65f, 62f, 83f, 57f);
+            p.AddLine(83f, 57f, 81f, 66f);
+            p.AddBezier(81f, 66f, 79f, 72f, 68f, 71f, 69f, 64f);
+            p.AddLine(69f, 64f, 65f, 66f);
+            p.CloseFigure();
+            return p;
         }
 
         // 浮点圆角路径。不用 UiDraw.RoundedPath（int 量化，面向 UI 缩放）：
@@ -7647,7 +7758,7 @@ namespace ChinaClock
         {
             _icon = new NotifyIcon();
             _icon.Icon = AppIcon.Shared;
-            _icon.Text = "中国时间 · 日历";
+            _icon.Text = Brand.FullName + " · 日历";
             _icon.Visible = true;
             _icon.ContextMenuStrip = ContextMenuStrip;
             _icon.BalloonTipClicked += delegate
@@ -7888,7 +7999,7 @@ namespace ChinaClock
             catch { }
         }
 
-        // N1：托盘图标——见 AppIcon（中国红印章 + 10:10 指针，多尺寸 ICO）
+        // N1：托盘图标——见 AppIcon（刻豆折角豆子，多尺寸 ICO）
 
         // B1：每个自然日自动拉一次假日数据（后台线程，失败静默）。
         // "今天"用主时区判定（与日历面板/提醒一致；本机时区≠主时区跨日时不误判）
@@ -8589,7 +8700,7 @@ namespace ChinaClock
             }
             catch (Exception ex)
             {
-                MessageBox.Show("设置开机自启失败：" + ex.Message, "中国时间",
+                MessageBox.Show("设置开机自启失败：" + ex.Message, Brand.DisplayName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
