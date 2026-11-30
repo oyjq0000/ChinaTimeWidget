@@ -1,7 +1,7 @@
-// ChinaClockMcpBridge.cs — ChinaClock 日程 MCP bridge（stdio，Model Context Protocol）
+// ChinaClockMcpBridge.cs — 刻豆 / Tickumo 日程 MCP bridge（stdio，Model Context Protocol）
 //
 // 定位（README「MCP 接入」）：AI 宿主（ZCode / Claude Desktop / Cursor…）把本程序作为 stdio
-// MCP server 拉起，让本地 AI 读取 ChinaClock 托盘时钟的日程/倒数日。文件为中心的架构：
+// MCP server 拉起，让本地 AI 读取刻豆托盘时钟的日程/倒数日。文件为中心的架构：
 //   读 = 直接读 <数据目录>\agenda.txt（主程序没运行也可用）；
 //   写(M2) = 校验→去重→原子写同一文件；主程序提醒扫描（15s）检测 LastWriteTime 变化后自动
 //   Reload——全程无 IPC，Windows/macOS 语义一致（macOS 数据目录 ~/Library/Application Support/ChinaClock）。
@@ -77,7 +77,7 @@ internal static class Program
                     info["name"] = ServerName;
                     info["version"] = ServerVersion;
                     result["serverInfo"] = info;
-                    result["instructions"] = "ChinaClock 托盘时钟日程桥：读侧工具查询 agenda.txt 里的日程/倒数日；"
+                    result["instructions"] = "刻豆（Tickumo）托盘时钟日程桥：读侧工具查询 agenda.txt 里的日程/倒数日；"
                         + "行格式 日期|内容，支持 每年/农历/倒数/提前N 前缀与 HH:mm 时间前缀（详见各工具描述）";
                     Send(stdout, OkResp(id, result));
                     break;
@@ -662,7 +662,7 @@ internal static class Program
             "[" +
             "{" +
             "\"name\":\"agenda_list\"," +
-            "\"description\":\"查询 ChinaClock 日程。返回日期窗口内的全部日程（一次性/跨天区间/公历每年/农历每年自动展开到发生日）与全部未来倒数日；窗口超过 60 天自动截断到 60 天并提示。每条附 ref（agenda.txt 原始行），供写入类工具精确定位。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"description\":\"查询刻豆日程。返回日期窗口内的全部日程（一次性/跨天区间/公历每年/农历每年自动展开到发生日）与全部未来倒数日；窗口超过 60 天自动截断到 60 天并提示。每条附 ref（agenda.txt 原始行），供写入类工具精确定位。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
             "\"from\":{\"type\":\"string\",\"description\":\"起始日期，格式 yyyy-MM-dd，默认今天\"}," +
             "\"to\":{\"type\":\"string\",\"description\":\"结束日期（含当天），格式 yyyy-MM-dd，默认 from+6 天\"}," +
             "\"kind\":{\"type\":\"string\",\"enum\":[\"all\",\"once\",\"yearly\",\"lunar\",\"countdown\"],\"description\":\"类型过滤，默认 all\"}" +
@@ -677,7 +677,7 @@ internal static class Program
             "\"description\":\"下一条未开始的日程（今天带时间且时间已过的不算，全天条目今天即算）。倒数日不参与本工具。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}," +
             "{" +
             "\"name\":\"agenda_add\"," +
-            "\"description\":\"新增日程/倒数日到 ChinaClock。语义重复（同日期+同时间+同内容）会拒绝并返回现有条目 ref；dry_run=true 只预览规范行不写入。写入后主程序 15 秒内自动感知并参与提醒。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
+            "\"description\":\"新增日程/倒数日到刻豆。语义重复（同日期+同时间+同内容）会拒绝并返回现有条目 ref；dry_run=true 只预览规范行不写入。写入后主程序 15 秒内自动感知并参与提醒。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{" +
             "\"date\":{\"type\":\"string\",\"description\":\"日期 yyyy-MM-dd（必填）；倒数日=目标日\"}," +
             "\"text\":{\"type\":\"string\",\"description\":\"内容（必填），不可含 | 或换行；提醒时刻请用 time 参数\"}," +
             "\"time\":{\"type\":\"string\",\"description\":\"提醒时刻 HH:mm（可选），如 15:00\"}," +

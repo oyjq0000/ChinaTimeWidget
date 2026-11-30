@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+<title>刻豆 Tickumo 应用图标</title>
+<rect x="7" y="7" width="114" height="114" rx="25" fill="#E1D6FF"/>
+<path d="M 33 97 C 32 102 27 107 30 110 C 33 114 42 113 45 109 L 49 99 Z M 66 97 L 67 105 C 63 110 66 113 74 112 C 83 112 85 108 79 105 L 77 94 Z" fill="#291D36"/>
+<path d="M 72 20 C 58 16 42 31 31 48 C 21 62 15 78 20 91 C 25 104 48 106 65 101 C 80 97 91 88 96 77 C 104 76 112 66 108 60 C 104 53 99 57 96 64 C 99 49 85 29 72 20 Z" fill="#FF6B28" stroke="#291D36" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M 72 20 C 72 30 69 38 75 42 C 79 46 90 45 96 52 C 92 39 82 26 72 20 Z" fill="#FFE989" stroke="#291D36" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<ellipse cx="51" cy="64" rx="4.5" ry="7" fill="#291D36"/>
+<path d="M 66 61 L 79 57 C 80 57 80 59 79 62 C 78 68 69 69 69 63 L 66 64 C 63 65 63 62 66 61 Z" fill="#291D36"/>
+</svg>
