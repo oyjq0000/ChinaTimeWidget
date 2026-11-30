@@ -21,7 +21,8 @@ $iconType = $typeName -as [type]
 if (-not $iconType) {
     $iconClass = $match.Value.Replace('internal static class AppIcon', ('public static class ' + $typeName))
     $usings = "using System; using System.Collections.Generic; using System.IO; using System.Drawing; using System.Drawing.Drawing2D;`n"
-    $iconType = Add-Type -TypeDefinition ($usings + $iconClass) -ReferencedAssemblies System.Drawing,System -PassThru
+    Add-Type -TypeDefinition ($usings + $iconClass) -ReferencedAssemblies System.Drawing,System
+    $iconType = $typeName -as [type]
 }
 
 $sizes = [int[]]@(16, 20, 24, 32, 48, 64, 128, 256)
