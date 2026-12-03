@@ -26,20 +26,28 @@ foreach ($f in @($mainExe, $bridgeExe)) {
 # env in the sample split AI and GUI onto two separate agenda sets). Portable users
 # add the env block themselves and set the SAME variable for the GUI (see README).
 # Must stay valid JSON: hosts parse it as-is.
-$bridgeJson = '{' + "`r`n" +
-    '  "mcpServers": {' + "`r`n" +
-    '    "tickumo-agenda": {' + "`r`n" +
-    '      "command": "C:\\ChinaClock\\ChinaClockMcpBridge.exe",' + "`r`n" +
-    '      "args": []' + "`r`n" +
-    '    }' + "`r`n" +
-    '  }' + "`r`n" +
-    '}' + "`r`n"
+# The server key is "china-clock" -- same name the in-app "复制接入配置" button and the
+# README use. It used to be "tickumo-agenda" here, so a user copying the sample saw a
+# different server name than the app produced (review of the v1.4 release).
+# The path points at the default deploy dir (%LOCALAPPDATA%\ChinaClock); replace the
+# user name, or better: use the app's copy button, which fills the real path.
+$bridgeJson = '{' + "`n" +
+    '  "mcpServers": {' + "`n" +
+    '    "china-clock": {' + "`n" +
+    '      "command": "C:/Users/YOU/AppData/Local/ChinaClock/ChinaClockMcpBridge.exe",' + "`n" +
+    '      "args": []' + "`n" +
+    '    }' + "`n" +
+    '  }' + "`n" +
+    '}' + "`n"
 [IO.File]::WriteAllText((Join-Path $ArtifactDirectory 'mcp-config-sample.json'), $bridgeJson,
     (New-Object System.Text.UTF8Encoding($false)))
 
 # SHA256 manifest driven by the SAME explicit payload list as the zip (re-audit R10:
 # hashing Get-ChildItem of the whole artifact dir listed CI logs that are not in the
 # zip, and a rerun could hash the previous zip into the new manifest).
+# LF line endings on purpose: "sha256sum -c" treats a trailing CR as part of the file
+# name and fails with "No such file or directory" on Linux/macOS (the Windows
+# WriteAllLines default CRLF broke exactly that -- found in the v1.4 release).
 $payloadNames = @('TaskbarChinaClock.exe', 'ChinaClockMcpBridge.exe', 'mcp-config-sample.json')
 $hashLines = @()
 foreach ($name in $payloadNames) {
@@ -48,7 +56,8 @@ foreach ($name in $payloadNames) {
     $hash = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
     $hashLines += ($hash + '  ' + $name)
 }
-[IO.File]::WriteAllLines((Join-Path $ArtifactDirectory 'SHA256SUMS.txt'), $hashLines,
+[IO.File]::WriteAllText((Join-Path $ArtifactDirectory 'SHA256SUMS.txt'),
+    (($hashLines -join "`n") + "`n"),
     (New-Object System.Text.UTF8Encoding($false)))
 
 # Zip bundle named after the tag so a release maps to exactly one commit build
@@ -62,10 +71,11 @@ Compress-Archive -Path (Join-Path $ArtifactDirectory 'TaskbarChinaClock.exe'),
     -DestinationPath $zipPath
 
 # The zip's own checksum, written as a separate .sha256 file (re-audit: printing it
-# to the log only means it never reaches the user; the file ships next to the zip)
+# to the log only means it never reaches the user; the file ships next to the zip).
+# LF line ending, same reason as SHA256SUMS.txt above.
 $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $ArtifactDirectory ($zipName + '.zip.sha256')),
-    ($zipHash + '  ' + $zipName + '.zip' + "`r`n"),
+    ($zipHash + '  ' + $zipName + '.zip' + "`n"),
     (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ('release bundle: ' + $zipPath)
 Write-Host ('zip sha256: ' + $zipHash)
