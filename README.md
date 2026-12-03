@@ -250,8 +250,9 @@ bridge 自带 73 项自测（别名解析/窗口展开/农历锚点/next 未开�
 - `scripts/site-shots.ps1`：生成 README 与官网用的全部截图（`docs/*.png`）。每张图用隔离的临时数据目录
   和示例日程启动一个演示实例，窗口内容用 PrintWindow 取、圆角外转透明；**不读写真实的 `%APPDATA%\ChinaClock`，
   只结束自己启动的进程**。根目录的 `oss-shots.ps1` 是早期脚本，会结束所有时钟进程并覆写真实配置目录，勿在日常工作机上运行。
-- 官网是 `docs/` 下的纯静态页面（`index.html` + `site.css`，无构建、无外部依赖），由 `.github/workflows/pages.yml`
-  在 `docs/**` 变更时发布到 GitHub Pages：<https://oyjq0000.github.io/Tickumo/>。本地预览直接打开 `docs/index.html` 即可。
+- 官网是 `docs/` 下的纯静态页面（`index.html` + `site.css`，无构建、无外部依赖），由 GitHub Pages 直接从 `main` 分支的
+  `docs/` 目录发布（仓库 Settings → Pages → Source 选 "Deploy from a branch" → `main` / `/docs`；`docs/.nojekyll` 关闭 Jekyll 处理），
+  推送后一两分钟内生效：<https://oyjq0000.github.io/Tickumo/>。本地预览直接打开 `docs/index.html` 即可。
 
 ### 更新本地部署
 
