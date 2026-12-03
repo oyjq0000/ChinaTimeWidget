@@ -4,7 +4,13 @@
 
 **小小一颗，记着每一刻。**
 
+[![CI](https://github.com/oyjq0000/Tickumo/actions/workflows/windows.yml/badge.svg)](https://github.com/oyjq0000/Tickumo/actions/workflows/windows.yml)
+[![Release](https://img.shields.io/github/v/release/oyjq0000/Tickumo)](https://github.com/oyjq0000/Tickumo/releases/latest)
+[![License](https://img.shields.io/badge/License-MIT-FF6B28.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/%E5%AE%98%E7%BD%91-oyjq0000.github.io%2FTickumo-291D36.svg)](https://oyjq0000.github.io/Tickumo/)
+
 时钟 · 农历 · 日程。刻豆是一款轻量的 Windows 任务栏时钟与日历工具，原名「中国时间」。
+官网：**<https://oyjq0000.github.io/Tickumo/>** · 下载：[Releases](https://github.com/oyjq0000/Tickumo/releases/latest) · 反馈：[Issues](https://github.com/oyjq0000/Tickumo/issues)
 
 **A tiny Windows taskbar clock replacement that shows China Standard Time (UTC+8) by default, with a configurable timezone and a Chinese lunar calendar flyout** — 农历、节气、节日、干支、法定假日调休、日程备忘与提醒。
 
@@ -15,24 +21,28 @@
 
 [品牌图形、配色与名称说明](docs/brand/README.md)
 
+**目录**：[截图](#截图) · [功能](#功能)（[任务栏时钟](#任务栏时钟替代原系统时钟) / [日历面板](#日历面板左键单击时钟打开关闭) / [飞书多端同步](#飞书多端同步日程--手机--其他电脑) / [MCP 接入](#mcp-接入本地-ai-读写日程面向开发者)） · [安装与使用](#安装与使用) · [配置文件](#配置文件) · [构建与自测](#构建与自测) · [数据来源与致谢](#数据来源与致谢) · [已知限制](#已知限制)
+
 ## 截图
 
 | | |
 |---|---|
-| ![任务栏时钟](docs/clock.png) | ![浅色面板](docs/panel-light.png) |
-| 任务栏时钟：秒级中国时间 | 日历面板：农历/节气/节日/干支/休班角标 |
-| ![深色面板](docs/panel-dark.png) | ![年月选择器](docs/picker.png) |
-| 深色模式跟随系统 | 标题栏下钻：月历 → 选月 → 十年选年 |
-| ![近期日程](docs/agenda-list.png) | ![日程编辑器](docs/agenda-editor.png) |
-| 近期日程：未来 14 天清单 | 双击日期编辑日程（支持每年/农历重复） |
-| ![日期详情卡片](docs/day-detail.png) | |
-| 单击日期：旁边弹出当日详情卡片（含黄历/进度） | |
+| <img src="docs/day-detail.png" alt="月历面板与当日详情卡片" width="560"> | |
+| 月历面板 + 当日详情卡片：农历 / 节气 / 休班角标 / 日程圆点；卡片含黄历、倒数、年度进度 | |
+| <img src="docs/panel-light.png" alt="浅色面板" width="300"> | <img src="docs/panel-dark.png" alt="深色面板" width="300"> |
+| 月历面板 · 浅色（强调色可自定义，图中为品牌橙） | 深色模式跟随系统 |
+| <img src="docs/agenda-list.png" alt="近期日程" width="300"> | <img src="docs/picker.png" alt="年月选择器" width="300"> |
+| 近期日程：未来 14 天清单 | 标题栏下钻：月历 → 选月 → 选年 |
+| <img src="docs/settings.png" alt="设置窗口" width="360"> | <img src="docs/feishu-sync.png" alt="飞书同步状态卡片" width="300"> |
+| 设置窗口（时钟页：主时区可勾选「跟随系统」） | 飞书同步状态卡片：已连接 · 自动同步中 |
+| <img src="docs/clock.png" alt="任务栏时钟" width="200"> | <img src="docs/agenda-editor.png" alt="日程编辑器" width="260"> |
+| 任务栏时钟：窄槽位自动切成三行，时间保住可读字号 | 双击日期编辑日程（支持每年/农历重复） |
 
 ## 功能
 
 ### 任务栏时钟（替代原系统时钟）
 - 时间行格式可配置：秒/星期/日期行显隐，支持自定义 DateTime 格式串；**默认跟随系统 12/24 小时制**（en-US 系统显示 4:18 PM 同款形态）
-- **主时区可指定**：默认北京时间，可在设置改为其他时区（含"跟随本机"）；任务栏时钟、日历面板、日程与到点提醒全部跟随，时区数据带夏令时自动换算
+- **主时区可指定**：默认北京时间，可勾选「跟随系统」（与 Windows 时区一致，程序运行中改系统时区会自动跟上），也可在下拉里改选其他城市（取消勾选即恢复原选）；任务栏时钟、日历面板、日程与到点提醒全部跟随，时区数据带夏令时自动换算
 - **任务栏四边适配**：停靠在 下/左/顶/右 自动检测（Win10 原生四边；Win11 需 ExplorerPatcher 等），定位/找钟/底色采样/面板锚点全部跟随
 - **找钟三通道**：Win10 原生/ExplorerPatcher 走 `TrayNotifyWnd→TrayClockWClass` 类名直连（不随系统语言变化）；Win11 XAML 时钟走 UIA（兼容"17:22"时间开头与"系统时钟,""System clock,""Clock "等各语言名称前缀）；兜底几何估算（Win10 自动预留时钟右侧的操作中心带，Win11 不预留——OS 版本读注册表判定，不受无清单 exe 的版本谎报影响）。实测失败自动重试，成功后定期刷新，explorer 重启/挪任务栏自动跟上
 - **本地时间**：本机时区≠主时区时，悬停时钟提示与日历面板顶部（大时间右侧）自动显示本地时间（可在设置关闭；与主时区一致——同 Id 或同偏移——自动隐藏防重复；不上任务栏——字号太小看不清）
@@ -74,19 +84,29 @@
 - **隐私优先**：数据只写入**你自己飞书租户**的云文档，不经过任何第三方服务器；
   应用凭据由你在开发者后台创建**自己的应用**获得（个人版/免费版租户即可），
   App Secret 经 **DPAPI 按当前 Windows 用户加密**落盘，明文不保存、换机需重填
-- 三步接入（设置 →「飞书同步…」向导，全程约 3 分钟，**无需发布版本**）：
+- 三步接入（设置 →「假日与日程」→「飞书同步…」，全程约 3 分钟，**无需发布版本**）：
   1. 在[飞书开发者后台](https://open.feishu.cn/app)「创建企业自建应用」（个人版/免费版租户即可，
      名称随意）；左侧**「添加应用能力」→ 添加「机器人」**
-  2. 左侧「权限管理」→「批量导入/导出权限」→ 粘贴向导里一键复制的 JSON 并确认新增权限：
+  2. 左侧「权限管理」→「批量导入/导出权限」→ 粘贴弹窗里一键复制的 JSON 并确认新增权限：
      ```json
      { "scopes": { "tenant": [ "bitable:app", "drive:drive" ] } }
      ```
      （也可在「开通权限」里逐个搜索 `bitable:app` 多维表格 / `drive:drive` 云空间）；
      权限显示「待管理员审核」时，到 [管理后台](https://admin.feishu.cn) → 应用审核 通过
      （个人租户你自己就是管理员）；顶部"应用发布后方可生效"提示可先忽略
-  3. 回到向导粘贴 App ID / App Secret →「连接并自动建表」：自动创建同步表格、
+  3. 回到弹窗粘贴 App ID / App Secret →「连接并开始同步」：自动创建同步表格、
      设置"组织内获得链接的人可编辑"分享（个人租户=仅自己，外部分享显式关闭）、首次全量上传；
      若连接时报"配置未生效"，再到后台「版本管理与发布」创建版本发布给自己（自己秒审）
+- 弹窗是**状态卡片**而非静态向导：首次连接成功后再次打开，看到的不再是整屏教程与
+  空 Secret 框，而是"已连接 · 自动同步中 / 已暂停 / 同步失败"状态卡（App ID、上次同步
+  时间、立即同步、打开同步表格、自动同步开关、轮询间隔都在一屏）；接入教程折叠进
+  「▸ 如何获取 App ID / Secret」，只有未连接时才默认展开。弹窗打开期间实时跟随后台
+  同步刷新（"上次同步"推进、后台故障自动把卡片切成失败态）
+- **故障持久可见**：同步失败会一直显示在弹窗与设置页「飞书同步」行（不再只靠一闪而过
+  的气泡）；按错误类别给出对应动作——缺「解析」展示列 →「修复并重试」（只补字段、
+  **不建表**）；权限缺失 → 引导开通后重试；凭据失效 →「更换凭据」；表格被删 →
+  「重新连接并建表」（**需确认**，会把本地日程全量上传到新表）；「日程」列被改名 →
+  同步**自动停止以防误删**，提示恢复列名，界面不提供任何自动修复
 - 同步语义：原始日程行即唯一身份，六种格式（含农历每年/倒数/提前 N）**无损往返**；
   轮询间隔 1/2/5/10 分钟可调，日程编辑器保存后立即推送；断网/未配置时完全本地运行（离线改动联网后自动补推）
 - 冲突策略：按行集合三方合并——两端各自的新增/删除都生效；**两端同时改同一条**时两个
@@ -141,16 +161,17 @@ agenda.txt 读取失败（文件被占用等）时写操作中止不落盘，绝
 
 要求：Windows 10/11，.NET Framework 4.8（系统自带），无需管理员权限。
 
-1. 从 [Releases](https://github.com/oyjq0000/ChinaTimeWidget/releases) 下载带 `v` 标签的发布包
+1. 从 [Releases](https://github.com/oyjq0000/Tickumo/releases/latest) 下载带 `v` 标签的发布包
    （内含主程序 + MCP bridge + 接入配置示例 + SHA256 校验值；tag 与 commit 一一对应），或按下方命令自行编译
 2. 双击运行（单实例），时钟即刻覆盖系统时钟；左键单击打开日历面板
 3. 右键时钟 →「设置…」调整全部选项；「开机自启」可一键注册（HKCU Run）
 
 ### 从「中国时间」升级
 
-应用显示名称与图标已更新为「刻豆 / Tickumo」。为继续识别已有配置，仓库名 `ChinaTimeWidget`、
-可执行文件 `TaskbarChinaClock.exe` / `ChinaClockMcpBridge.exe`、`ChinaClock` 数据与部署目录、
-开机自启注册表值，以及 MCP 的 `china-clock` / `china-clock-agenda` 标识保持不变。
+应用显示名称与图标已更新为「刻豆 / Tickumo」，仓库也已更名为 [`Tickumo`](https://github.com/oyjq0000/Tickumo)
+（旧地址 `ChinaTimeWidget` 的网页、git 与 Release 下载链接均自动跳转）。为继续识别已有配置，可执行文件
+`TaskbarChinaClock.exe` / `ChinaClockMcpBridge.exe`、`ChinaClock` 数据与部署目录、开机自启注册表值，
+以及 MCP 的 `china-clock` / `china-clock-agenda` 标识保持不变。
 更新程序后继续使用原来的设置、日程、飞书同步配置和 MCP 接入配置，无需搬迁数据。
 
 ### 设置窗口
@@ -174,11 +195,13 @@ agenda.txt 读取失败（文件被占用等）时写操作中止不落盘，绝
 | 节假日配置 / 日程管理 | 节假日在设置窗弹窗的月历上直接点选 标休/标班（再点一次取消）；日程为结构化弹窗编辑；纯文本编辑保留为弹窗内可选入口 |
 | 右键 → 退出（恢复系统时钟） | 移除覆盖，原生时钟即刻回来 |
 
-## 配置文件（均在 `%APPDATA%\ChinaClock\`；设 `CHINA_CLOCK_DATA_DIR` 环境变量可整体指向独立目录，供测试/便携使用）
+## 配置文件
+
+均在 `%APPDATA%\ChinaClock\`；设 `CHINA_CLOCK_DATA_DIR` 环境变量可整体指向独立目录，供测试/便携使用。
 
 | 文件 | 说明 |
 |---|---|
-| `settings.ini` | 全部设置（时钟格式/主时区 MainTzId/第二时区/本地时间/周数/主题/强调色/点击行为/提醒提前量/全局热键等），由设置窗口维护；MCP bridge 读侧同样跟随 MainTzId |
+| `settings.ini` | 全部设置（时钟格式/主时区 MainTzId/主时区跟随系统 MainTzFollowSystem/第二时区/本地时间/周数/主题/强调色/点击行为/提醒提前量/全局热键等），由设置窗口维护；MCP bridge 读侧同样跟随 MainTzId 与 MainTzFollowSystem |
 | `holidays.txt` | 手动休/班配置，**优先级最高**：`休 2026-10-01 2026-10-08`、`班 2026-09-27` |
 | `agenda.txt` | 日程：`日期\|内容` / `开始 结束\|内容`（跨天） / `每年 MM-DD\|内容` / `农历 MM-DD\|内容` / `倒数 yyyy-MM-dd\|名称`，可加 `提前 N ` 前缀；内容开头可带 `HH:mm`；前缀另接受英文别名 `yearly`/`solar`/`lunar`/`countdown`/`advance N`（大小写不敏感，MCP/跨平台脚本友好；写侧始终输出中文规范形） |
 | `agenda.txt.bak` | 上一次全量写盘前的自动备份（原子写失败可手动恢复；行级合并保存不产生此文件） |
@@ -203,7 +226,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:winexe ^
   TaskbarChinaClock.cs
 ```
 
-内置 182 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/飞书同步（JSON 解析·DPAPI·三方合并·快照·规范形身份）/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算含春节前与过期缓存·管理器行级合并·不变文化日期·编辑器基线合并·pending 恢复·上界节假日）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
+内置 235 项历法/黄历/星宿/物候/数九三伏/倒数日/**日程解析（含英文别名）**/配置备份解析/停靠几何/时钟名匹配/**任务栏时钟窄槽位选行判定（PickLineMode：Inline/Stacked/NoWeek 三形态阶梯，C2）**/飞书同步（JSON 解析·DPAPI·三方合并·快照·规范形身份）/**飞书同步引擎修正（错误分类纯函数与持久化往返·错误装饰·空列护栏判定·上传字段缺失自愈判定·通知失败优先判定）**/**飞书同步界面状态推导·错误提示映射·状态摘要（跨日带日期）**/**审查修复回归（闰月名称·法定假日离线兜底·日期校验·农历提前推算含春节前与过期缓存·管理器行级合并·不变文化日期·编辑器基线合并·pending 恢复·上界节假日）**/**主时区跟随系统（Zone 跟随判定·旧版 Local 别名迁移·时区签名切换判定·ini 新键解析·系统时区标签同源判定）**/应用图标自测：`TaskbarChinaClock.exe --selftest`（结果写入 `selftest-result.txt`）。
 
 MCP bridge 另编一份（target 为控制台 exe，仅依赖 System.dll）：
 
@@ -212,15 +235,23 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -target:exe ^
   -out:ChinaClockMcpBridge.exe -r:System.dll ChinaClockMcpBridge.cs
 ```
 
-bridge 自带 70 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/**同日按时分排序**/JSON 往返/**JSON-RPC 数字类型**/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建·读取失败中止·他人持锁时报占用·废弃锁接管**/工具层端到端/**主时区跟随 settings.ini·无配置回退北京时间**）：`ChinaClockMcpBridge.exe --selftest`；
+bridge 自带 73 项自测（别名解析/窗口展开/农历锚点/next 未开始语义/**同日按时分排序**/JSON 往返/**JSON-RPC 数字类型**/tools 字面量/数据目录 env 覆盖/**写侧 add·去重·dry_run·update·delete·缺文件新建·读取失败中止·他人持锁时报占用·废弃锁接管**/工具层端到端/**主时区跟随 settings.ini·无配置回退北京时间·跟随系统勾选覆盖固定 Id·旧版 Local 别名·不勾选固定 Id 生效**）：`ChinaClockMcpBridge.exe --selftest`；
 另有真实 stdio 子进程协议回环测试 `mcp-bridge-test.ps1`（initialize/tools/list/三个读工具/写侧全链路 add→去重→dry_run→update→delete/坏 JSON/未知方法/EOF 共 26 项）。
 
 应用图标为「刻豆」橙色折角小豆子：运行时托盘/窗体图标由 `AppIcon` 按目标尺寸独立绘制，16/20px 使用简化细节。
 `make-ico.ps1` 直接复用源码中的 `AppIcon` 绘制实现，生成 `TaskbarChinaClock.ico`，供 `-win32icon` 编译期嵌入；
 修改 `AppIcon.DrawMark` 后运行 `powershell -File make-ico.ps1`，再重新编译程序。品牌 SVG 与使用说明见 [docs/brand](docs/brand/README.md)。
-另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
-另有无鼠标视觉验证入口：`--show-panel` / `--settings` / `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片），
+另有主时区逻辑反射测试 `tz-logic-test.ps1`（需先把源码编成库：见脚本头注释），校验时区解析/**跟随系统勾选**/非法 Id 回退/同偏移隐藏本机时间/ini 读写。
+另有无鼠标视觉验证入口：`--show-panel` / `--settings`（或 `--settings:N` 直开第 N 页，0 外观 … 4 数据与备份）/ `--agenda-demo` / `--list-demo` / `--picker-demo` / `--day-detail`（日期详情卡片）/ `--feishu-demo`，
 以及调试入口 `--pretend-dock:left|top|right`（强制按指定停靠边定位，无需真的挪任务栏）。
+
+### 截图与官网
+
+- `scripts/site-shots.ps1`：生成 README 与官网用的全部截图（`docs/*.png`）。每张图用隔离的临时数据目录
+  和示例日程启动一个演示实例，窗口内容用 PrintWindow 取、圆角外转透明；**不读写真实的 `%APPDATA%\ChinaClock`，
+  只结束自己启动的进程**。根目录的 `oss-shots.ps1` 是早期脚本，会结束所有时钟进程并覆写真实配置目录，勿在日常工作机上运行。
+- 官网是 `docs/` 下的纯静态页面（`index.html` + `site.css`，无构建、无外部依赖），由 `.github/workflows/pages.yml`
+  在 `docs/**` 变更时发布到 GitHub Pages：<https://oyjq0000.github.io/Tickumo/>。本地预览直接打开 `docs/index.html` 即可。
 
 ### 更新本地部署
 

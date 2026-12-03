@@ -1,5 +1,9 @@
 ﻿# 开源文档截图：时钟 / 面板(浅/深) / 年月选择器 / 近期日程 / 日程编辑器
 # 全部使用 --xxx-demo 免鼠标入口；紧贴窗口矩形裁剪，避免桌面背景泄漏
+# !!! 早期脚本，已被 scripts\site-shots.ps1 取代 !!!
+# 本脚本会 Stop-Process 掉【所有】TaskbarChinaClock 进程（包括你正在用的时钟），
+# 并直接覆写/删除【真实的】 %APPDATA%\ChinaClock\settings.ini 与 agenda.txt（个人日程会被删掉）。
+# 只能在没有真实数据的干净机器上运行；日常工作机请改用 scripts\site-shots.ps1（隔离临时目录，只结束自己启动的进程）。
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;

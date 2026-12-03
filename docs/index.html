@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>刻豆 · Tickumo — 小小一颗，记着每一刻</title>
+<meta name="description" content="刻豆 Tickumo：免费开源的 Windows 任务栏时钟与日历。把系统时钟换成北京时间，点开是带农历、节气、黄历、休班角标和日程提醒的月历；支持飞书多端同步与 MCP 接入。不改系统时区，退出即恢复。">
+<link rel="canonical" href="https://oyjq0000.github.io/Tickumo/">
+<meta name="theme-color" content="#FF6B28">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="刻豆 · Tickumo">
+<meta property="og:title" content="刻豆 · Tickumo — 小小一颗，记着每一刻">
+<meta property="og:description" content="Windows 任务栏上的北京时间、农历、黄历与日程提醒。免费开源，不改系统时区，退出即恢复。">
+<meta property="og:url" content="https://oyjq0000.github.io/Tickumo/">
+<meta property="og:image" content="https://oyjq0000.github.io/Tickumo/day-detail.png">
+<meta property="og:locale" content="zh_CN">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="brand/icon-small.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="./" aria-label="刻豆 Tickumo 首页">
+      <img src="brand/mark.svg" alt="" width="28" height="28">
+      <span>刻豆<span class="brand-en">Tickumo</span></span>
+    </a>
+    <nav class="nav-links" aria-label="页面导航">
+      <a href="#features">功能</a>
+      <a href="#shots">截图</a>
+      <a href="#download">下载</a>
+      <a href="https://github.com/oyjq0000/Tickumo#readme" target="_blank" rel="noopener">文档</a>
+      <a href="https://github.com/oyjq0000/Tickumo" target="_blank" rel="noopener" class="nav-gh">GitHub<span class="ext" aria-hidden="true">↗</span></a>
+    </nav>
+    <a class="btn btn-primary btn-sm nav-cta" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">下载</a>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow">Windows 10 / 11 · 免费开源 · MIT</p>
+      <h1>小小一颗，<br>记着每一刻。</h1>
+      <p class="lead">刻豆把任务栏右下角的系统时钟换成<strong>北京时间</strong>，点开是一张带<strong>农历、节气、黄历、休班角标和日程提醒</strong>的月历。不修改系统时区，退出即恢复。</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">下载最新版<span class="ext" aria-hidden="true">↗</span></a>
+        <a class="btn btn-ghost" href="https://github.com/oyjq0000/Tickumo" target="_blank" rel="noopener">在 GitHub 查看源码</a>
+      </div>
+      <ul class="hero-meta">
+        <li>单文件，双击即用</li>
+        <li>零第三方依赖</li>
+        <li>无需管理员权限</li>
+        <li>数据全在本机</li>
+      </ul>
+    </div>
+
+    <div class="stage" role="img" aria-label="刻豆界面：左侧是当日详情卡片，右侧是月历面板，底部任务栏显示北京时间">
+      <img class="stage-panel" src="day-detail.png" alt="刻豆日历面板与当日详情卡片：农历、黄历、日程与休班角标" width="706" height="641" fetchpriority="high">
+      <div class="taskbar">
+        <img src="clock.png" alt="任务栏时钟：10:44:20 星期四 2026/12/3" width="200" height="48">
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="strip" aria-label="一句话亮点">
+  <div class="wrap strip-grid">
+    <div class="strip-item"><span class="strip-k">时钟</span><span>主时区可选，可勾选「跟随系统」</span></div>
+    <div class="strip-item"><span class="strip-k">日历</span><span>农历 · 节气 · 黄历 · 休班角标</span></div>
+    <div class="strip-item"><span class="strip-k">同步</span><span>日程与飞书多维表格双向同步</span></div>
+    <div class="strip-item"><span class="strip-k">AI</span><span>本地 AI 通过 MCP 读写日程</span></div>
+  </div>
+</section>
+
+<section id="features" class="section">
+  <div class="wrap">
+    <h2 class="section-title">时钟 · 农历 · 日程，一颗豆子全包了</h2>
+    <p class="section-sub">单文件 C# / WinForms，使用 Windows 自带的 .NET Framework 编译，不改任何系统设置。</p>
+    <div class="cards">
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+        <h3>任务栏时钟</h3>
+        <p>默认显示北京时间，主时区可改选任意城市，也可勾选「跟随系统」与 Windows 时区保持一致。可追加第二时区、自定义时间格式，悬停还能看农历与假期倒计时。任务栏窄槽位会自动切换成三行排版，保证看得清。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg></div>
+        <h3>农历 · 节气 · 黄历</h3>
+        <p>月历每天标注农历与节气；点某一天弹出当日详情卡片：干支、节日、数九三伏、七十二候、宜忌、星宿、月相、每日一言。滚轮连续翻月，方向键移日，<kbd>T</kbd> 回到今天。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3v4M16 3v4M4 9h16M9 15l2 2 4-4"/><rect x="3" y="5" width="18" height="16" rx="2"/></svg></div>
+        <h3>假日休班一目了然</h3>
+        <p>自动接入 holiday-cn 开源数据，法定假日标「休」、调休补班标「班」，次年安排公布后无需更新程序。离线有内置法定假日兜底，也能在月历上直接点选手动标休/标班。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M10.3 21a2 2 0 0 0 3.4 0"/></svg></div>
+        <h3>日程与到点提醒</h3>
+        <p>一行一条：单日、跨天、公历每年、农历每年、倒数日、提前 N 天提醒，六种写法都认。到点弹托盘提醒，点气泡可稍后提醒；底部「近期日程」列出未来 14 天的安排。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2M3 12a9 9 0 0 1 15.5-6.2M3 17v-4h4M21 7v4h-4"/></svg></div>
+        <h3>飞书多端同步</h3>
+        <p>日程与你自己的飞书多维表格双向同步：手机上改，电脑上的日历和提醒自动跟上，三步接入。数据只写入你自己的飞书租户，不经过任何第三方服务器；同步状态与故障在界面上一目了然。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M9 11h.01M15 11h.01M9 15h6M12 3v3M12 18v3"/></svg></div>
+        <h3>接入本地 AI（MCP）</h3>
+        <p>内置 MCP stdio server，把日程暴露给 ZCode、Claude Desktop、Cursor 等本地 AI 宿主。一行配置，就能对 AI 说「看看我这周有什么安排」「把明天 15:00 的评审记到日历」。写入经校验、去重与原子写，绝不丢数据。</p>
+      </article>
+
+    </div>
+    <p class="more">还有深浅色主题与强调色、全局热键 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd>、任务栏四边停靠适配、explorer 重启自动恢复……<a href="https://github.com/oyjq0000/Tickumo#readme" target="_blank" rel="noopener">完整功能清单见 README</a>。</p>
+  </div>
+</section>
+
+<section id="shots" class="section section-alt">
+  <div class="wrap">
+    <h2 class="section-title">看看长什么样</h2>
+    <p class="section-sub">点击图片查看原尺寸。</p>
+    <div class="gallery">
+      <a class="shot shot-wide" href="day-detail.png" target="_blank" rel="noopener">
+        <img src="day-detail.png" alt="月历面板与当日详情卡片" width="706" height="641" loading="lazy">
+        <span>当日详情卡片：农历、黄历、日程、倒数与年度进度</span>
+      </a>
+      <a class="shot" href="panel-light.png" target="_blank" rel="noopener">
+        <img src="panel-light.png" alt="浅色月历面板" width="462" height="641" loading="lazy">
+        <span>月历面板 · 浅色</span>
+      </a>
+      <a class="shot" href="panel-dark.png" target="_blank" rel="noopener">
+        <img src="panel-dark.png" alt="深色月历面板" width="462" height="641" loading="lazy">
+        <span>月历面板 · 深色（跟随系统）</span>
+      </a>
+      <a class="shot" href="agenda-list.png" target="_blank" rel="noopener">
+        <img src="agenda-list.png" alt="近期日程列表" width="462" height="641" loading="lazy">
+        <span>近期日程：未来 14 天</span>
+      </a>
+      <a class="shot" href="picker.png" target="_blank" rel="noopener">
+        <img src="picker.png" alt="年月选择器" width="462" height="641" loading="lazy">
+        <span>年月选择器：月历 → 选月 → 选年</span>
+      </a>
+      <a class="shot" href="settings.png" target="_blank" rel="noopener">
+        <img src="settings.png" alt="设置窗口的「时钟」页" width="719" height="519" loading="lazy">
+        <span>设置窗口：主时区可勾选「跟随系统」</span>
+      </a>
+      <a class="shot" href="feishu-sync.png" target="_blank" rel="noopener">
+        <img src="feishu-sync.png" alt="飞书同步状态卡片" width="519" height="239" loading="lazy">
+        <span>飞书同步：已连接 · 自动同步中</span>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section id="download" class="section">
+  <div class="wrap dl-grid">
+    <div>
+      <h2 class="section-title">下载与上手</h2>
+      <ol class="steps">
+        <li><strong>下载</strong>：前往 <a href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> 获取最新发布包，内含主程序、MCP bridge、接入配置示例与 SHA256 校验值。</li>
+        <li><strong>运行</strong>：解压后双击 <code>TaskbarChinaClock.exe</code>，任务栏时钟即刻替换。右键时钟 →「设置…」调整选项，「开机自启」可一键开启。</li>
+        <li><strong>使用</strong>：左键单击时钟打开月历，单击某天看详情，<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> 随时呼出；右键 →「退出」即恢复系统原时钟。</li>
+      </ol>
+      <p class="req">系统要求：Windows 10 / 11，.NET Framework 4.8（系统自带）。无需安装，无需管理员权限。</p>
+    </div>
+    <aside class="dl-card">
+      <img src="brand/icon.svg" alt="" width="96" height="96">
+      <h3>刻豆 · Tickumo</h3>
+      <p>免费开源 · MIT 许可</p>
+      <a class="btn btn-primary btn-block" href="https://github.com/oyjq0000/Tickumo/releases/latest" target="_blank" rel="noopener">前往 Releases 下载<span class="ext" aria-hidden="true">↗</span></a>
+      <a class="btn btn-ghost btn-block" href="https://github.com/oyjq0000/Tickumo#readme" target="_blank" rel="noopener">从源码构建 / 完整文档</a>
+    </aside>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="wrap faq">
+    <h2 class="section-title">常见问题</h2>
+    <details>
+      <summary>会修改我的系统时区吗？</summary>
+      <p>不会。刻豆用一个外观一致、不抢焦点的小窗口覆盖在系统时钟上方，背景色取自任务栏本身。它不修改系统时区、不改任何系统设置，退出程序后原生时钟立即恢复。</p>
+    </details>
+    <details>
+      <summary>我的数据保存在哪里？</summary>
+      <p>全部在本机 <code>%APPDATA%\ChinaClock\</code> 目录，纯文本（<code>settings.ini</code>、<code>agenda.txt</code>），不经过任何第三方服务器。开启飞书同步后，日程只写入你自己飞书租户里的多维表格，应用密钥经 Windows DPAPI 加密落盘。</p>
+    </details>
+    <details>
+      <summary>支持多显示器或任务栏竖排吗？</summary>
+      <p>时钟覆盖主显示器的任务栏；任务栏停靠在下、左、顶、右都会自动适配定位与面板锚点（Windows 11 原生仅支持底部停靠，其余需 ExplorerPatcher 等工具）。</p>
+    </details>
+    <details>
+      <summary>农历和黄历准吗？</summary>
+      <p>农历使用 .NET 内置的中国农历（1901–2100），节气按寿星通用公式推算，个别年份可能偏差一天。黄历为宜忌、冲煞、纳音等通行简明口径，供日常参考，非权威择日。</p>
+    </details>
+    <details>
+      <summary>怎么把日程同步到手机？</summary>
+      <p>设置 →「假日与日程」→「飞书同步…」，按引导创建自己的飞书应用并粘贴 App ID / Secret，约 3 分钟完成。之后手机飞书、其他电脑和任务栏日历保持同步。</p>
+    </details>
+    <details>
+      <summary>为什么叫「刻豆」？</summary>
+      <p>「刻」对应时间，「豆」是那只橙色折角小豆子；英文名 Tickumo 里，Tick 呼应时钟。更多品牌说明见 <a href="https://github.com/oyjq0000/Tickumo/blob/main/docs/brand/README.md" target="_blank" rel="noopener">docs/brand</a>。</p>
+    </details>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <img src="brand/mark.svg" alt="" width="36" height="36">
+      <div>
+        <div class="footer-name">刻豆 · Tickumo</div>
+        <div class="footer-tag">小小一颗，记着每一刻。</div>
+      </div>
+    </div>
+    <nav class="footer-links" aria-label="页脚导航">
+      <a href="https://github.com/oyjq0000/Tickumo" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/oyjq0000/Tickumo/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/oyjq0000/Tickumo/issues" target="_blank" rel="noopener">问题反馈</a>
+      <a href="https://github.com/oyjq0000/Tickumo/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+    </nav>
+    <p class="footer-note">假日数据来自 <a href="https://github.com/NateScarlet/holiday-cn" target="_blank" rel="noopener">holiday-cn</a>。黄历内容仅供参考。Windows 是 Microsoft 的注册商标，本项目与 Microsoft、飞书无隶属关系。</p>
+  </div>
+</footer>
+
+</body>
+</html>
