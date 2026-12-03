@@ -36,6 +36,10 @@ $mainClock = $a.GetType('ChinaClock.MainClock')
 $localClock = $a.GetType('ChinaClock.LocalClock')
 $localId = [TimeZoneInfo]::Local.Id   # Pacific Standard Time (UTC-8 winter) on this machine
 
+# MainClock.ResetForTest is internal static: drop the zone cache so each case re-resolves
+$resetMethod = $mainClock.GetMethod('ResetForTest', [Reflection.BindingFlags]'Public,NonPublic,Static')
+function Reset-MainClock { $script:resetMethod.Invoke($null, $null) }
+
 # redirect ini writes to a temp file (protect the user's real settings)
 $tmpIni = Join-Path ([IO.Path]::GetTempPath()) ("ChinaClock-test-" + [Guid]::NewGuid().ToString("N") + "\settings.ini")
 Set-Static $settings 'FilePath' $tmpIni
@@ -66,15 +70,35 @@ Set-Static $settings 'MainTzId' 'Bogus/Zone'
 Assert-Eq 'zone invalid falls back Beijing' (Get-Static $mainClock 'Zone').Id 'China Standard Time'
 Assert-Eq 'Distinct fallback true' (Get-Static $localClock 'Distinct') 'True'
 
+# --- Z1 follow-system checkbox (MainTzFollowSystem) ---
+Reset-MainClock
+Set-Static $settings 'MainTzFollowSystem' $true
+Set-Static $settings 'MainTzId' 'Tokyo Standard Time'   # fixed id must be ignored while following
+Assert-Eq 'zone follow-system true = local' (Get-Static $mainClock 'Zone').Id $localId
+
+Reset-MainClock
+Set-Static $settings 'MainTzFollowSystem' $false
+Set-Static $settings 'MainTzId' 'Tokyo Standard Time'
+Assert-Eq 'zone follow-system false = tokyo' (Get-Static $mainClock 'Zone').Id 'Tokyo Standard Time'
+
+# legacy MainTzId=Local alias still follows the system zone
+Reset-MainClock
+Set-Static $settings 'MainTzId' 'Local'
+Assert-Eq 'zone legacy Local alias' (Get-Static $mainClock 'Zone').Id $localId
+
 # --- Settings ini round-trip (temp file) ---
 Set-Static $settings 'MainTzId' 'Tokyo Standard Time'
+Set-Static $settings 'MainTzFollowSystem' $true
 $settings.GetMethod('Save', [Reflection.BindingFlags]'Public,Static').Invoke($null, $null)
 Set-Static $settings 'MainTzId' 'China Standard Time'
+Set-Static $settings 'MainTzFollowSystem' $false
 $settings.GetMethod('Load', [Reflection.BindingFlags]'Public,Static').Invoke($null, $null)
 Assert-Eq 'ini round-trip MainTzId' (Get-Static $settings 'MainTzId') 'Tokyo Standard Time'
+Assert-Eq 'ini round-trip MainTzFollowSystem' (Get-Static $settings 'MainTzFollowSystem') 'True'
 
 # restore defaults in the temp file, then clean up
 Set-Static $settings 'MainTzId' 'China Standard Time'
+Set-Static $settings 'MainTzFollowSystem' $false
 $settings.GetMethod('Save', [Reflection.BindingFlags]'Public,Static').Invoke($null, $null)
 Remove-Item (Split-Path $tmpIni) -Recurse -Force
 

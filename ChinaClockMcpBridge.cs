@@ -727,13 +727,17 @@ internal static class Program
 
     // ============================ 主时区（审查 T12）============================
 
-    // 与桌面端对齐的"今天/现在"：读 settings.ini 的 MainTzId（60s 节流），失效/缺失
-    // 回退本机时区——此前 bridge 用系统 DateTime.Now，跨日时区下默认窗口与桌面差一天
+    // 与桌面端对齐的"今天/现在"：读 settings.ini 的 MainTzId + MainTzFollowSystem
+    // （60s 节流），失效/缺失回退北京时间——此前 bridge 用系统 DateTime.Now，跨日
+    // 时区下默认窗口与桌面差一天。Z4：跟随桌面端新勾选「主时区跟随系统」（旧版
+    // MainTzId=Local 别名同样支持），且节流窗口过期后强制重新解析时区，长驻的
+    // bridge 进程也能跟上 Windows 运行中改时区
     internal static class MainTz
     {
         private static TimeZoneInfo _zone;
         private static string _requested;
         private static string _idCache;
+        private static bool _followCache;               // Z4：MainTzFollowSystem 的解析缓存
         private static DateTime _idReadAt = DateTime.MinValue;
 
         internal static DateTime Now
@@ -755,11 +759,19 @@ internal static class Program
             }
         }
 
+        // Z4：生效时区 Id 访问器（自测断言用——跟随模式下应等于本机时区 Id）
+        internal static string ZoneId
+        {
+            get { TimeZoneInfo z = Zone; return z != null ? z.Id : ""; }
+        }
+
         // 生效的时区 Id：未配置时与桌面端同默认（审查 R08——此前 bridge 回退系统时区、
         // GUI 回退北京时间，同一台机器两边"今天"可能差一天）
         private static string EffectiveId()
         {
             string id = ReadMainTzId();
+            // Z4：跟随系统（新勾选）或旧版 "Local" 别名 → 与桌面 MainClock 一致走本机时区
+            if (_followCache || id == "Local") return "Local";
             return string.IsNullOrEmpty(id) ? "China Standard Time" : id;
         }
 
@@ -773,24 +785,37 @@ internal static class Program
             }
         }
 
+        // Z4：全文件扫描同时收集 MainTzId 与 MainTzFollowSystem（不能见 MainTzId 就
+        // break——勾选键可能写在后几行）；文件存在但缺 MainTzId 行时保持缓存值
+        // （与旧行为一致，不因缺键回退）。节流窗口过期即重读文件，并重置 _requested
+        // 强制下次取 Zone 时重新解析（Resolve("Local") 会清 .NET 的时区缓存，
+        // 运行中被改的 Windows 时区由此被长驻 bridge 察觉）
         private static string ReadMainTzId()
         {
             if ((DateTime.UtcNow - _idReadAt).TotalSeconds < 60 && _idCache != null) return _idCache;
             _idReadAt = DateTime.UtcNow;
+            _requested = null; // Z4：节流过期 → 强制重解析时区（含重读系统时区）
+            _followCache = false;
             try
             {
                 string ini = Path.Combine(AgendaCore.DataDir(), "settings.ini");
                 if (File.Exists(ini))
                 {
+                    string id = null;
+                    bool follow = false;
                     foreach (string raw in File.ReadAllLines(ini))
                     {
                         string t = raw.Trim();
                         if (t.StartsWith("MainTzId=", StringComparison.OrdinalIgnoreCase))
+                            id = t.Substring("MainTzId=".Length).Trim();
+                        else if (t.StartsWith("MainTzFollowSystem=", StringComparison.OrdinalIgnoreCase))
                         {
-                            _idCache = t.Substring("MainTzId=".Length).Trim();
-                            break;
+                            string v = t.Substring("MainTzFollowSystem=".Length).Trim();
+                            follow = v.Equals("True", StringComparison.OrdinalIgnoreCase) || v == "1"; // Z4：True/1 均算勾选
                         }
                     }
+                    if (id != null) _idCache = id;
+                    _followCache = follow;
                 }
                 else _idCache = "";
             }
@@ -799,11 +824,16 @@ internal static class Program
         }
 
         // 自测用：清掉节流缓存强制重读 settings.ini
-        internal static void ResetForTest() { _idReadAt = DateTime.MinValue; _idCache = null; _requested = null; _zone = null; }
+        internal static void ResetForTest() { _idReadAt = DateTime.MinValue; _idCache = null; _requested = null; _zone = null; _followCache = false; }
 
         private static TimeZoneInfo Resolve(string id)
         {
-            if (id == "Local") { try { return TimeZoneInfo.Local; } catch { return null; } }
+            if (id == "Local")
+            {
+                // Z4：.NET 进程内缓存 TimeZoneInfo.Local，先清缓存才能读到运行中被改的
+                // Windows 时区
+                try { TimeZoneInfo.ClearCachedData(); return TimeZoneInfo.Local; } catch { return null; }
+            }
             // 与桌面 MainClock 同策略（审查 R08）：配置的 Id 失效 → 北京时间 → UTC，
             // 不再各自回退不同时区
             try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch { }
@@ -1695,6 +1725,23 @@ internal static class Program
             File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "MainTzId=UTC");
             MainTz.ResetForTest();
             Check(ref fails, "MainTz 跟随 settings.ini", MainTz.Label == "UTC", MainTz.Label);
+
+            // Z4：桌面端「主时区跟随系统」勾选 —— FollowSystem=True 时忽略 MainTzId=UTC，
+            // 与桌面 MainClock 一致走本机时区
+            File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "MainTzFollowSystem=True\r\nMainTzId=UTC");
+            MainTz.ResetForTest();
+            Check(ref fails, "MainTzFollowSystem=True 覆盖 MainTzId 走本机时区", MainTz.ZoneId == TimeZoneInfo.Local.Id, MainTz.ZoneId);
+
+            // Z4：旧版 MainTzId=Local 别名依旧跟随本机
+            File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "MainTzId=Local");
+            MainTz.ResetForTest();
+            Check(ref fails, "MainTz 旧版 Local 别名仍跟随本机", MainTz.ZoneId == TimeZoneInfo.Local.Id, MainTz.ZoneId);
+
+            // Z4：不勾选时固定 Id 照常生效（False 大小写不敏感解析）
+            File.WriteAllText(Path.Combine(tmp3, "settings.ini"), "MainTzFollowSystem=False\r\nMainTzId=UTC");
+            MainTz.ResetForTest();
+            Check(ref fails, "MainTzFollowSystem=False 时固定 UTC 生效", MainTz.ZoneId == "UTC", MainTz.ZoneId);
+
             File.Delete(Path.Combine(tmp3, "settings.ini"));
             MainTz.ResetForTest();
             // 审查 R08：未配置时与桌面端同默认北京时间（此前 bridge 回退系统时区，
