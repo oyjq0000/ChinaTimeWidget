@@ -120,7 +120,7 @@ try {
     $mainReport = [IO.File]::ReadAllText($mainReportPath, [Text.Encoding]::UTF8)
     Save-Report 'main-selftest.txt' $mainReport
     if ($mainTest.ExitCode -ne 0) { throw ('Main self-test exited with code ' + $mainTest.ExitCode) }
-    Assert-PassingReport 'Main self-test' $mainReport 235
+    Assert-PassingReport 'Main self-test' $mainReport 244
 
     # The existing bridge self-test always returns zero; its text is the verdict.
     $bridgeLines = @(& $bridgeExe --selftest)

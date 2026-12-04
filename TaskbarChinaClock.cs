@@ -494,33 +494,15 @@ namespace ChinaClock
             Check(lines, ref fails, "下一节日 2026-11-03 → 元旦", nfOk && nn == "元旦" && nf == new DateTime(2027, 1, 1),
                 nn + " " + nf.ToString("yyyy-MM-dd"));
 
-            // ---- B10：飞书同步（JSON 解析/编码、DPAPI、行集合合并、快照、摘要）----
+            // ---- B10/C2：飞书日历同步（JSON 解析/编码、DPAPI、行↔事件映射、对账规则、状态）----
             Dictionary<string, object> jd = Json.Obj(Json.Parse(
-                "{\"code\":0,\"msg\":\"ok\",\"expire\":7200,\"data\":{\"items\":[" +
-                "{\"record_id\":\"rec1\",\"fields\":{\"日程\":[{\"text\":\"每年 05-20|纪念\"},{\"text\":\"日\"}]}},{\"record_id\":\"rec2\"}]}}"));
+                "{\"code\":0,\"msg\":\"ok\",\"expire\":7200,\"data\":{\"items\":[{\"event_id\":\"ev1\",\"summary\":\"例会\"}]}}"));
             Dictionary<string, object> jdata = jd != null ? Json.Obj(Json.Val(jd, "data")) : null;
             List<object> jitems = jdata != null ? Json.Arr(Json.Val(jdata, "items")) : null;
-            Check(lines, ref fails, "JSON 嵌套解析+数字+字符串", jd != null && jdata != null && jitems != null && jitems.Count == 2
+            Check(lines, ref fails, "JSON 嵌套解析+数字+字符串", jd != null && jdata != null && jitems != null && jitems.Count == 1
                 && (int)Json.Num(jd, "code", -1) == 0 && Json.Str(jd, "msg") == "ok"
                 && (int)Json.Num(jd, "expire", 0) == 7200,
                 jd == null ? "(null)" : (jitems == null ? "(no items)" : jitems.Count.ToString()));
-            string jline1 = null;
-            if (jitems != null)
-            {
-                var rec = Json.Obj(jitems[0]);
-                var fields = rec != null ? Json.Obj(Json.Val(rec, "fields")) : null;
-                jline1 = fields != null ? FeishuApi.FieldText(Json.Val(fields, "日程")) : null;
-            }
-            Check(lines, ref fails, "JSON segment 数组取文本(日程列)", jline1 == "每年 05-20|纪念日",
-                jline1 == null ? "(null)" : jline1);
-            Check(lines, ref fails, "JSON 纯字符串字段取值", FeishuApi.FieldText("abc") == "abc", "");
-            // 建表接口真实包裹结构回归：业务字段在 data.app 下（实测 2026-11-27）
-            var ctop = Json.Obj(Json.Parse("{\"code\":0,\"msg\":\"success\",\"data\":{\"app\":{\"app_token\":\"A1\",\"default_table_id\":\"T1\",\"url\":\"https://x.feishu.cn/base/A1\"}}}"));
-            var capp = ctop != null ? Json.Obj(Json.Val(Json.Obj(Json.Val(ctop, "data")), "app")) : null;
-            Check(lines, ref fails, "建表响应 data.app 包裹解析(真实结构回归)",
-                capp != null && Json.Str(capp, "app_token") == "A1" && Json.Str(capp, "default_table_id") == "T1"
-                && Json.Str(capp, "url") == "https://x.feishu.cn/base/A1",
-                capp == null ? "(null)" : Json.Str(capp, "app_token"));
             object esc = Json.Parse("\"a\\\"b\\\\c\\u4e2d\\n\\t\"");
             Check(lines, ref fails, "JSON 转义解析", esc is string && (string)esc == "a\"b\\c中\n\t",
                 esc is string ? ((string)esc).Replace("\n", "\\n").Replace("\t", "\\t") : "(null)");
@@ -544,88 +526,339 @@ namespace ChinaClock
             Check(lines, ref fails, "FilterLines 剔注释/非法/Trim/去重",
                 fl.Count == 4 && fl[0] == "2026-11-05|提交周报" && fl[3] == "2026-01-01 2026-01-05|出差",
                 fl.Count + ":" + (fl.Count > 0 ? fl[0] : ""));
-            List<string> m1 = FeishuSync.Merge(
-                new List<string> { "2026-01-01|A", "2026-01-02|B" },
-                new List<string> { "2026-01-01|A", "2026-01-02|B", "2026-01-03|C" },
-                new List<string> { "2026-01-02|B" });
-            Check(lines, ref fails, "三方合并 本地增+远端删",
-                m1.Count == 2 && m1.Contains("2026-01-02|B") && m1.Contains("2026-01-03|C"),
-                string.Join(",", m1.ToArray()));
-            List<string> m2 = FeishuSync.Merge(
-                new List<string> { "2026-01-01|A" },
-                new List<string> { "2026-01-01|A" },
-                new List<string> { "2026-01-01|A", "农历 08-15|中秋" });
-            Check(lines, ref fails, "三方合并 远端增(手机端)", m2.Count == 2 && m2.Contains("农历 08-15|中秋"),
-                string.Join(",", m2.ToArray()));
-            List<string> m3 = FeishuSync.Merge(
-                new List<string> { "2026-01-01|A" },
-                new List<string> { "2026-01-01|A本地版" },
-                new List<string> { "2026-01-01|A远端版" });
-            Check(lines, ref fails, "三方合并 冲突=两版都保留(宁多勿丢)",
-                m3.Count == 2 && m3.Contains("2026-01-01|A本地版") && m3.Contains("2026-01-01|A远端版"),
-                string.Join(",", m3.ToArray()));
-            List<string> m4 = FeishuSync.Merge(
-                new List<string> { },
-                new List<string> { "2026-01-01|A" },
-                new List<string> { "2026-01-02|B" });
-            Check(lines, ref fails, "三方合并 首连(快照空)=并集无删除", m4.Count == 2, string.Join(",", m4.ToArray()));
-            List<string> m5 = FeishuSync.Merge(
-                new List<string> { "2026-05-01|晚" },
-                new List<string> { "2026-05-01|晚", "倒数 2027-06-07|高考", "倒数 2027-06-07|高考" },
-                new List<string> { "2026-05-01|晚", "每年 01-01|新年", "2026-01-05|早" });
-            Check(lines, ref fails, "三方合并 去重+排序(倒数/每年/一次性)",
-                m5.Count == 4 && m5[0] == "倒数 2027-06-07|高考" && m5[1] == "每年 01-01|新年"
-                && m5[2] == "2026-01-05|早" && m5[3] == "2026-05-01|晚",
-                string.Join(",", m5.ToArray()));
-            Check(lines, ref fails, "SameSet 忽略顺序/重复", FeishuSync.SameSet(
-                new List<string> { "a", "b" }, new List<string> { "b", "a", "a" })
-                && !FeishuSync.SameSet(new List<string> { "a", "b" }, new List<string> { "a", "c" }), "");
-            Check(lines, ref fails, "同步摘要 一次性+时间+提前",
-                FeishuSync.DescribeLine("提前 3 2026-11-05|15:00 例会") == "2026-11-05 提前3天 15:00 例会",
-                FeishuSync.DescribeLine("提前 3 2026-11-05|15:00 例会"));
-            Check(lines, ref fails, "同步摘要 农历/倒数",
-                FeishuSync.DescribeLine("农历 08-15|妈妈生日") == "农历每年 08-15 妈妈生日"
-                && FeishuSync.DescribeLine("倒数 2027-06-07|高考") == "倒数日 2027-06-07 高考",
-                FeishuSync.DescribeLine("农历 08-15|妈妈生日") + "/" + FeishuSync.DescribeLine("倒数 2027-06-07|高考"));
-            Check(lines, ref fails, "同步摘要 跨天",
-                FeishuSync.DescribeLine("2026-01-01 2026-01-05|出差") == "2026-01-01 至 2026-01-05 出差",
-                FeishuSync.DescribeLine("2026-01-01 2026-01-05|出差"));
-            string snapTmp = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-snap.txt");
-            List<string> snapIn = new List<string>();
-            snapIn.Add("2026-01-01|A");
-            snapIn.Add("每年 01-01|新年");
-            FeishuSync.SaveSnapshotTo(snapTmp, snapIn, "appTest");
-            List<string> snapBack = FeishuSync.LoadSnapshotFrom(snapTmp, "appTest");
-            Check(lines, ref fails, "快照保存/加载往返",
-                snapBack.Count == 2 && snapBack[0] == "2026-01-01|A" && snapBack[1] == "每年 01-01|新年",
-                snapBack.Count.ToString());
-            Check(lines, ref fails, "快照 换表作废", FeishuSync.LoadSnapshotFrom(snapTmp, "appOther").Count == 0, "");
-            try { File.Delete(snapTmp); } catch { }
 
-            // ---- 飞书同步引擎修正（F1–F6，均为纯函数判定，无网络无落盘）----
+            // C1：Windows→IANA 时区映射——主时区 11 个候选全覆盖且正确；未知 Id 回退北京
+            TimeZoneInfo tzCn = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");
+            Check(lines, ref fails, "C1 IANA映射 11城全覆盖+未知回退",
+                FeishuApi.IanaTz("China Standard Time") == "Asia/Shanghai"
+                && FeishuApi.IanaTz("UTC") == "Etc/UTC"
+                && FeishuApi.IanaTz("GMT Standard Time") == "Europe/London"
+                && FeishuApi.IanaTz("Eastern Standard Time") == "America/New_York"
+                && FeishuApi.IanaTz("Pacific Standard Time") == "America/Los_Angeles"
+                && FeishuApi.IanaTz("Tokyo Standard Time") == "Asia/Tokyo"
+                && FeishuApi.IanaTz("Singapore Standard Time") == "Asia/Singapore"
+                && FeishuApi.IanaTz("AUS Eastern Standard Time") == "Australia/Sydney"
+                && FeishuApi.IanaTz("SE Asia Standard Time") == "Asia/Bangkok"
+                && FeishuApi.IanaTz("Arabian Standard Time") == "Asia/Dubai"
+                && FeishuApi.IanaTz("Russia Time Zone 3") == "Europe/Moscow"
+                && FeishuApi.IanaTz("Not A Zone") == "Asia/Shanghai"
+                && FeishuApi.IanaTz(null) == "Asia/Shanghai", "");
+
+            // C2：行 → 事件请求体（全天/带时间/跨天/每年锚定/标记/农历跳过）
+            DateTime today0 = new DateTime(2026, 1, 2);
+            var bodyD1 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("2026-01-05|出差", tzCn, today0)));
+            var b1st = bodyD1 != null ? Json.Obj(Json.Val(bodyD1, "start_time")) : null;
+            var b1et = bodyD1 != null ? Json.Obj(Json.Val(bodyD1, "end_time")) : null;
+            Check(lines, ref fails, "C2 行→事件 全天单日（含端 start==end）",
+                bodyD1 != null && Json.Str(bodyD1, "summary") == "出差"
+                && b1st != null && Json.Str(b1st, "date") == "2026-01-05"
+                && b1et != null && Json.Str(b1et, "date") == "2026-01-05"
+                && Json.Str(bodyD1, "recurrence") == null && Json.Str(bodyD1, "description") == null,
+                bodyD1 == null ? "(null)" : Json.Str(b1et, "date"));
+            var bodyD2 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("2026-01-05|15:00 例会", tzCn, today0)));
+            var b2st = bodyD2 != null ? Json.Obj(Json.Val(bodyD2, "start_time")) : null;
+            long expectTs = (long)(new DateTime(2026, 1, 5, 7, 0, 0, DateTimeKind.Utc)
+                - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; // 15:00+08 = 07:00Z
+            Check(lines, ref fails, "C2 行→事件 带时间=时间戳+主时区IANA",
+                bodyD2 != null && b2st != null
+                && Json.Str(b2st, "timestamp") == expectTs.ToString(CultureInfo.InvariantCulture)
+                && Json.Str(b2st, "timezone") == "Asia/Shanghai"
+                && Json.Str(bodyD2, "summary") == "例会",
+                bodyD2 == null ? "(null)" : Json.Str(b2st, "timestamp"));
+            var bodyD3 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("2026-01-01 2026-01-05|出差", tzCn, today0)));
+            var b3st = bodyD3 != null ? Json.Obj(Json.Val(bodyD3, "start_time")) : null;
+            var b3et = bodyD3 != null ? Json.Obj(Json.Val(bodyD3, "end_time")) : null;
+            Check(lines, ref fails, "C2 行→事件 跨天区间",
+                bodyD3 != null && Json.Str(b3st, "date") == "2026-01-01" && Json.Str(b3et, "date") == "2026-01-05", "");
+            var bodyD4 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("每年 05-20|纪念", tzCn, today0)));
+            var b4st = bodyD4 != null ? Json.Obj(Json.Val(bodyD4, "start_time")) : null;
+            var bodyD4b = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("每年 05-20|纪念", tzCn, new DateTime(2026, 6, 2))));
+            var b4bst = bodyD4b != null ? Json.Obj(Json.Val(bodyD4b, "start_time")) : null;
+            Check(lines, ref fails, "C2 行→事件 每年=锚定下次发生日+YEARLY",
+                bodyD4 != null && Json.Str(b4st, "date") == "2026-05-20"
+                && Json.Str(bodyD4, "recurrence") == "FREQ=YEARLY"
+                && bodyD4b != null && Json.Str(b4bst, "date") == "2027-05-20",
+                (bodyD4 == null ? "(null)" : Json.Str(b4st, "date")) + "/" +
+                (bodyD4b == null ? "(null)" : Json.Str(b4bst, "date")));
+            var bodyD5 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("倒数 2027-06-07|高考", tzCn, today0)));
+            var bodyD6 = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("提前 3 2027-06-07|高考", tzCn, today0)));
+            var bodyD6b = Json.Obj(Json.Parse(FeishuCalMap.LineToEventBody("提前 3 倒数 2027-06-07|高考", tzCn, today0)));
+            Check(lines, ref fails, "C2 行→事件 倒数/提前写标记（含叠加）",
+                bodyD5 != null && Json.Str(bodyD5, "description") == "[刻豆]倒数"
+                && bodyD6 != null && Json.Str(bodyD6, "description") == "[刻豆]提前3"
+                && bodyD6b != null && Json.Str(bodyD6b, "description") == "[刻豆]倒数提前3",
+                (bodyD5 == null ? "(null)" : Json.Str(bodyD5, "description")) + "/" +
+                (bodyD6 == null ? "(null)" : Json.Str(bodyD6, "description")) + "/" +
+                (bodyD6b == null ? "(null)" : Json.Str(bodyD6b, "description")));
+            Check(lines, ref fails, "C2 行→事件 农历跳过(决策)+垃圾行安全",
+                FeishuCalMap.LineToEventBody("农历 08-15|妈妈生日", tzCn, today0) == null
+                && FeishuCalMap.LineToEventBody("不是日程行", tzCn, today0) == null, "");
+            Check(lines, ref fails, "C2 NextOccurrence 闰日跳闰年/当天含端",
+                FeishuCalMap.NextOccurrence(2, 29, new DateTime(2027, 1, 1)) == new DateTime(2028, 2, 29)
+                && FeishuCalMap.NextOccurrence(5, 20, new DateTime(2026, 5, 20)) == new DateTime(2026, 5, 20)
+                && FeishuCalMap.NextOccurrence(5, 20, new DateTime(2026, 5, 21)) == new DateTime(2027, 5, 20), "");
+
+            // C2：事件 → 行（全天/区间/带时间换算/每年/复杂重复=不可管理/cancelled/标记还原）
+            Dictionary<string, object> evA = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"出差\"," +
+                "\"start_time\":{\"date\":\"2026-01-05\"},\"end_time\":{\"date\":\"2026-01-05\"}}"));
+            Dictionary<string, object> evB = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"出差\"," +
+                "\"start_time\":{\"date\":\"2026-01-01\"},\"end_time\":{\"date\":\"2026-01-05\"}}"));
+            string evTs = expectTs.ToString(CultureInfo.InvariantCulture);
+            Dictionary<string, object> evC = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"例会\"," +
+                "\"start_time\":{\"timestamp\":\"" + evTs + "\",\"timezone\":\"Asia/Shanghai\"}}"));
+            Dictionary<string, object> evD = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"例会\"," +
+                "\"start_time\":{\"timestamp\":\"" + evTs + "\",\"timezone\":\"Asia/Shanghai\"}}"));
+            Check(lines, ref fails, "C2 事件→行 全天/跨天/带时间按主时区换算",
+                evA != null && FeishuCalMap.EventToLine(evA, tzCn) == "2026-01-05|出差"
+                && evB != null && FeishuCalMap.EventToLine(evB, tzCn) == "2026-01-01 2026-01-05|出差"
+                && evC != null && FeishuCalMap.EventToLine(evC, tzCn) == "2026-01-05|15:00 例会",
+                (evA == null ? "(null)" : FeishuCalMap.EventToLine(evA, tzCn)) + "/" +
+                (evC == null ? "(null)" : FeishuCalMap.EventToLine(evC, tzCn)));
+            TimeZoneInfo tzTk = TimeZoneInfo.FindSystemTimeZoneById("Tokyo Standard Time");
+            Check(lines, ref fails, "C2 事件→行 时区换算(东京=同UTC+1h)",
+                evD != null && FeishuCalMap.EventToLine(evD, tzTk) == "2026-01-05|16:00 例会",
+                evD == null ? "(null)" : FeishuCalMap.EventToLine(evD, tzTk));
+            Dictionary<string, object> evE = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"纪念\"," +
+                "\"start_time\":{\"date\":\"2026-05-20\"},\"end_time\":{\"date\":\"2026-05-20\"}," +
+                "\"recurrence\":\"FREQ=YEARLY\"}"));
+            Dictionary<string, object> evE2 = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"周会\"," +
+                "\"start_time\":{\"date\":\"2026-01-05\"},\"end_time\":{\"date\":\"2026-01-05\"}," +
+                "\"recurrence\":\"FREQ=WEEKLY;INTERVAL=1\"}"));
+            Dictionary<string, object> evE3 = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"两年一次\"," +
+                "\"start_time\":{\"date\":\"2026-05-20\"},\"end_time\":{\"date\":\"2026-05-20\"}," +
+                "\"recurrence\":\"FREQ=YEARLY;INTERVAL=2\"}"));
+            Dictionary<string, object> evE4 = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"cancelled\",\"summary\":\"已取消\"," +
+                "\"start_time\":{\"date\":\"2026-01-05\"},\"end_time\":{\"date\":\"2026-01-05\"}}"));
+            Dictionary<string, object> evE5 = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"\"," +
+                "\"start_time\":{\"date\":\"2026-01-05\"},\"end_time\":{\"date\":\"2026-01-05\"}}"));
+            Check(lines, ref fails, "C2 事件→行 每年/复杂RRULE不可管理/cancelled/空标题",
+                evE != null && FeishuCalMap.EventToLine(evE, tzCn) == "每年 05-20|纪念"
+                && evE2 != null && FeishuCalMap.EventToLine(evE2, tzCn) == ""
+                && evE3 != null && FeishuCalMap.EventToLine(evE3, tzCn) == ""
+                && evE4 != null && FeishuCalMap.EventToLine(evE4, tzCn) == null
+                && evE5 != null && FeishuCalMap.EventToLine(evE5, tzCn) == null,
+                (evE == null ? "(null)" : FeishuCalMap.EventToLine(evE, tzCn)) + "/" +
+                (evE2 == null ? "(null)" : FeishuCalMap.EventToLine(evE2, tzCn)));
+            Dictionary<string, object> evF = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"高考\"," +
+                "\"start_time\":{\"date\":\"2027-06-07\"},\"end_time\":{\"date\":\"2027-06-07\"}," +
+                "\"description\":\"[刻豆]倒数\"}"));
+            Dictionary<string, object> evG = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"高考\"," +
+                "\"start_time\":{\"date\":\"2027-06-07\"},\"end_time\":{\"date\":\"2027-06-07\"}," +
+                "\"description\":\"[刻豆]提前3\"}"));
+            Dictionary<string, object> evH = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"高考\"," +
+                "\"start_time\":{\"date\":\"2027-06-07\"},\"end_time\":{\"date\":\"2027-06-07\"}," +
+                "\"description\":\"[刻豆]倒数提前3\"}"));
+            Dictionary<string, object> evI = Json.Obj(Json.Parse(
+                "{\"event_id\":\"e\",\"status\":\"confirmed\",\"summary\":\"单次例外\"," +
+                "\"is_exception\":true," +
+                "\"start_time\":{\"date\":\"2026-02-10\"},\"end_time\":{\"date\":\"2026-02-10\"}}"));
+            Check(lines, ref fails, "C2 事件→行 标记还原倒数/提前/叠加+例外=独立一次性",
+                evF != null && FeishuCalMap.EventToLine(evF, tzCn) == "倒数 2027-06-07|高考"
+                && evG != null && FeishuCalMap.EventToLine(evG, tzCn) == "提前 3 2027-06-07|高考"
+                && evH != null && FeishuCalMap.EventToLine(evH, tzCn) == "提前 3 倒数 2027-06-07|高考"
+                && evI != null && FeishuCalMap.EventToLine(evI, tzCn) == "2026-02-10|单次例外",
+                (evF == null ? "(null)" : FeishuCalMap.EventToLine(evF, tzCn)) + "/" +
+                (evI == null ? "(null)" : FeishuCalMap.EventToLine(evI, tzCn)));
+
+            // C2 往返：行 → 事件体 → 合成事件 → 行（规范形恒等）
+            foreach (string src in new string[]
+            {
+                "2026-01-05|出差", "2026-01-01 2026-01-05|出差", "每年 05-20|纪念",
+                "倒数 2027-06-07|高考", "提前 3 2027-06-07|高考", "2026-01-05|15:00 例会"
+            })
+            {
+                string rbody = FeishuCalMap.LineToEventBody(src, tzCn, today0);
+                Dictionary<string, object> rEv = Json.Obj(Json.Parse(rbody));
+                string back = rEv != null ? FeishuCalMap.EventToLine(rEv, tzCn) : null;
+                Check(lines, ref fails, "C2 往返恒等 " + src,
+                    back == AgendaStore.CanonicalLine(src), back ?? "(null)");
+            }
+
+            // C2：对账规则表（①–⑩）。辅助：状态/远端构造
+            Func<string[][], Dictionary<string, string>> mkState = delegate(string[][] pairs)
+            {
+                var sd = new Dictionary<string, string>();
+                if (pairs != null) foreach (string[] p in pairs) sd[p[0]] = p[1];
+                return sd;
+            };
+            Func<string[], List<FeishuCalMap.RemoteEvent>> mkRemote = delegate(string[] idLines)
+            {
+                var l = new List<FeishuCalMap.RemoteEvent>();
+                if (idLines != null)
+                    foreach (string s in idLines)
+                    {
+                        int ti = s.IndexOf('\t');
+                        FeishuCalMap.RemoteEvent r = new FeishuCalMap.RemoteEvent();
+                        r.Id = s.Substring(0, ti);
+                        r.Line = s.Substring(ti + 1);
+                        l.Add(r);
+                    }
+                return l;
+            };
+            // ① 同步：两端未改 → 零操作
+            FeishuCalMap.CalPlan r1 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|A" },
+                mkRemote(new[] { "e1\t2026-12-01|A" }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            Check(lines, ref fails, "C2 对账① 两端未改=零操作",
+                r1.CreateLines.Count == 0 && r1.DeleteIds.Count == 0 && r1.RemoveLocal.Count == 0
+                && r1.AddLocal.Count == 0 && r1.PatchIds.Count == 0
+                && r1.NewState["e1"] == "2026-12-01|A", "");
+            // ② 远端改+本地未改 → 本地采纳
+            FeishuCalMap.CalPlan r2 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|A" },
+                mkRemote(new[] { "e1\t2026-12-02|B" }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            Check(lines, ref fails, "C2 对账② 远端改本地采纳",
+                r2.RemoveLocal.Contains("2026-12-01|A") && r2.AddLocal.Contains("2026-12-02|B")
+                && r2.NewState["e1"] == "2026-12-02|B", "");
+            // ③ 本地改（同标题）+远端未改 → PATCH 保事件身份
+            FeishuCalMap.CalPlan r3 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-05|A" },
+                mkRemote(new[] { "e1\t2026-12-01|A" }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            Check(lines, ref fails, "C2 对账③ 同标题判编辑=PATCH",
+                r3.PatchIds.Contains("e1") && r3.PatchLines.Contains("2026-12-05|A")
+                && r3.CreateLines.Count == 0 && r3.NewState["e1"] == "2026-12-05|A", "");
+            // ③' 本地改标题+远端未改 → 删除+新建（宁多勿丢，事件重建）
+            FeishuCalMap.CalPlan r3b = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|A2" },
+                mkRemote(new[] { "e1\t2026-12-01|A" }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            Check(lines, ref fails, "C2 对账③' 改标题=删旧建新",
+                r3b.DeleteIds.Contains("e1") && r3b.CreateLines.Contains("2026-12-01|A2")
+                && !r3b.NewState.ContainsKey("e1"), "");
+            // ⑤ 远端删+本地未改 → 删除传播；本地已编辑 → 编辑胜过删除（PATCH 版本见⑥）
+            FeishuCalMap.CalPlan r5 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|A" },
+                mkRemote(new string[] { }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            FeishuCalMap.CalPlan r5b = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-05|A" },
+                mkRemote(new string[] { }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            Check(lines, ref fails, "C2 对账⑤ 远端删传播/本地已改=编辑胜过删除",
+                r5.RemoveLocal.Contains("2026-12-01|A") && r5.DeleteIds.Count == 0 && r5.NewState.Count == 0
+                && r5b.RemoveLocal.Count == 0 && r5b.CreateLines.Contains("2026-12-05|A")
+                && !r5b.GuardTripped, "");
+            // ④ 双改 → 两版都保留（远端版导入；本地版新建）
+            FeishuCalMap.CalPlan r4 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|本地版" },
+                mkRemote(new[] { "e1\t2026-12-01|远端版" }),
+                mkState(new[] { new[] { "e1", "2026-12-01|A" } }));
+            Check(lines, ref fails, "C2 对账④ 双改=两版都保留",
+                r4.AddLocal.Contains("2026-12-01|远端版") && r4.CreateLines.Contains("2026-12-01|本地版")
+                && r4.NewState["e1"] == "2026-12-01|远端版", "");
+            // ⑦ 远端新事件 → 导入；行已在本地 → 仅采纳（重装自愈）
+            FeishuCalMap.CalPlan r7 = FeishuCalMap.Reconcile(
+                new List<string> { },
+                mkRemote(new[] { "e9\t2026-12-01|手机新增" }),
+                new Dictionary<string, string>());
+            FeishuCalMap.CalPlan r7b = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|手机新增" },
+                mkRemote(new[] { "e9\t2026-12-01|手机新增" }),
+                new Dictionary<string, string>());
+            Check(lines, ref fails, "C2 对账⑦ 远端导入/重装采纳不重复",
+                r7.AddLocal.Contains("2026-12-01|手机新增") && r7.Imported == 1
+                && r7.NewState["e9"] == "2026-12-01|手机新增"
+                && r7b.AddLocal.Count == 0 && r7b.Imported == 0 && r7b.NewState["e9"] == "2026-12-01|手机新增", "");
+            // ⑧ 本地新行 → 新建；农历行永不进日历
+            FeishuCalMap.CalPlan r8 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|新建", "农历 08-15|妈妈生日" },
+                mkRemote(new string[] { }),
+                new Dictionary<string, string>());
+            Check(lines, ref fails, "C2 对账⑧ 本地新建+农历跳过",
+                r8.CreateLines.Contains("2026-12-01|新建") && r8.CreateLines.Count == 1 && r8.Uploaded == 1, "");
+            // ⑨ 远端同值重复 → 留 id 最小者删余
+            FeishuCalMap.CalPlan r9 = FeishuCalMap.Reconcile(
+                new List<string> { "2026-12-01|重复" },
+                mkRemote(new[] { "e2\t2026-12-01|重复", "e1\t2026-12-01|重复" }),
+                new Dictionary<string, string>());
+            Check(lines, ref fails, "C2 对账⑨ 同值重复留一删余",
+                r9.DeleteIds.Contains("e2") && !r9.DeleteIds.Contains("e1")
+                && r9.NewState.ContainsKey("e1") && !r9.NewState.ContainsKey("e2"), "");
+            // 不可管理事件：占位保留、永不导入也永不删除
+            FeishuCalMap.CalPlan rU = FeishuCalMap.Reconcile(
+                new List<string> { },
+                mkRemote(new[] { "e1\t" }),
+                new Dictionary<string, string>());
+            Check(lines, ref fails, "C2 对账 不可管理=占位零操作",
+                rU.AddLocal.Count == 0 && rU.DeleteIds.Count == 0 && rU.NewState["e1"] == "", "");
+            // 标记丢失保护：远端描述被清空（反推=无标记行）→ 视为未改，保留本地富格式
+            FeishuCalMap.CalPlan rM = FeishuCalMap.Reconcile(
+                new List<string> { "倒数 2027-06-07|高考" },
+                mkRemote(new[] { "e1\t2027-06-07|高考" }),
+                mkState(new[] { new[] { "e1", "倒数 2027-06-07|高考" } }));
+            Check(lines, ref fails, "C2 对账 标记丢失=视为未改不降级",
+                rM.RemoveLocal.Count == 0 && rM.AddLocal.Count == 0 && rM.DeleteIds.Count == 0
+                && rM.NewState["e1"] == "倒数 2027-06-07|高考", "");
+            // ⑩ 误删守卫：远端空+状态非空+将删本地行 → 拒绝；待删事件异常多 → 拒绝
+            var stG = new Dictionary<string, string>();
+            for (int gi = 0; gi < 10; gi++) stG["e" + gi] = "2026-12-0" + (gi + 1) + "|条目" + gi;
+            var localG = new List<string>(stG.Values);
+            FeishuCalMap.CalPlan rGa = FeishuCalMap.Reconcile(localG, mkRemote(new string[] { }), stG);
+            FeishuCalMap.CalPlan rGb = FeishuCalMap.Reconcile(
+                localG, mkRemote(new[] { "e0\t2026-12-01|条目0" }), stG);
+            FeishuCalMap.CalPlan rGc = FeishuCalMap.Reconcile(
+                new List<string> { }, mkRemote(new string[] { }), stG); // 本地也空：两端一致，放行
+            Check(lines, ref fails, "C2 对账⑩ 误删守卫 远端空/批量删拒行/两端空放行",
+                rGa.GuardTripped && rGb.GuardTripped && !rGc.GuardTripped, "");
+            // 幂等键：长度合规、稳定、区分输入
+            string ik1 = FeishuApi.IdemKey("cal1", "2026-12-01|A");
+            Check(lines, ref fails, "C1 幂等键 长度32-128/稳定/区分输入",
+                ik1.Length >= 32 && ik1.Length <= 128
+                && ik1 == FeishuApi.IdemKey("cal1", "2026-12-01|A")
+                && ik1 != FeishuApi.IdemKey("cal1", "2026-12-02|B")
+                && ik1 != FeishuApi.IdemKey("cal2", "2026-12-01|A"), "");
+            // 状态文件：往返 + 换日历作废 + 不可管理占位保留
+            string stTmp = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-calstate.txt");
+            var stIn = new Dictionary<string, string>();
+            stIn["e1"] = "每年 05-20|纪念";
+            stIn["e2"] = "";
+            FeishuSync.SaveCalStateTo(stTmp, stIn, "calA");
+            Dictionary<string, string> stBack = FeishuSync.LoadCalStateFrom(stTmp, "calA");
+            Check(lines, ref fails, "C3 状态文件 保存/加载往返(含占位)",
+                stBack.Count == 2 && stBack["e1"] == "每年 05-20|纪念" && stBack["e2"] == "",
+                stBack.Count.ToString());
+            Check(lines, ref fails, "C3 状态文件 换日历作废", FeishuSync.LoadCalStateFrom(stTmp, "calB").Count == 0, "");
+            try { File.Delete(stTmp); } catch { }
+
+            // ---- 飞书日历同步引擎判定（F3/F6：均为纯函数判定，无网络无落盘）----
 
             // F3 ClassifyError：空消息+无状态+无业务码=无错误（持久化文本重开界面时
             // 按 ClassifyError(text, 0, 0) 再分类，所以每个 Kind 都必须有纯文本路径）
             Check(lines, ref fails, "F3 分类 None 空消息", FeishuSync.ClassifyError(null, 0, 0) == FeishuErrorKind.None
                 && FeishuSync.ClassifyError("", 0, 0) == FeishuErrorKind.None, "");
-            Check(lines, ref fails, "F3 分类 FieldMissing 业务码1254045(真实事故形态)",
-                FeishuSync.ClassifyError("上传日程失败：[1254045] FieldNameNotFound: Not exist field", 200, 1254045) == FeishuErrorKind.FieldMissing, "");
-            Check(lines, ref fails, "F3 分类 FieldMissing 纯文本(持久化后只有文本)",
-                FeishuSync.ClassifyError("上传日程失败：[1254045] FieldNameNotFound", 0, 0) == FeishuErrorKind.FieldMissing, "");
+            Check(lines, ref fails, "F3 分类 BotMissing 业务码190007/机器人文案",
+                FeishuSync.ClassifyError("创建日历失败：[190007] app bot_id not found", 404, 190007) == FeishuErrorKind.BotMissing
+                && FeishuSync.ClassifyError("你需要确保应用开启了机器人能力", 0, 0) == FeishuErrorKind.BotMissing
+                && FeishuSync.ClassifyError("创建日程失败：app bot_id not found", 0, 0) == FeishuErrorKind.BotMissing, "");
             Check(lines, ref fails, "F3 分类 Credential 鉴权失败/app_secret/未填写凭据",
                 FeishuSync.ClassifyError("鉴权失败：[10002] invalid app_secret", 200, 10002) == FeishuErrorKind.Credential
                 && FeishuSync.ClassifyError("未填写应用凭据", 0, 0) == FeishuErrorKind.Credential
                 && FeishuSync.ClassifyError("token is invalid", 401, 0) == FeishuErrorKind.Credential, "");
             Check(lines, ref fails, "F3 分类 Permission 文本(权限/permission)",
-                FeishuSync.ClassifyError("读取记录失败：[91403] Permission denied\n缺少 API 权限", 200, 91403) == FeishuErrorKind.Permission
+                FeishuSync.ClassifyError("读取日历失败：[91403] Permission denied\n缺少 API 权限", 200, 91403) == FeishuErrorKind.Permission
                 && FeishuSync.ClassifyError("获取失败：权限不足", 200, 0) == FeishuErrorKind.Permission, "");
             Check(lines, ref fails, "F3 分类 Permission HTTP403",
                 FeishuSync.ClassifyError("请求被拒绝", 403, 0) == FeishuErrorKind.Permission, "");
-            Check(lines, ref fails, "F3 分类 TableMissing NotFound/404",
-                FeishuSync.ClassifyError("读取记录失败：[1254040] NotFound", 200, 1254040) == FeishuErrorKind.TableMissing
-                && FeishuSync.ClassifyError("读取数据表失败", 404, 0) == FeishuErrorKind.TableMissing, "");
-            Check(lines, ref fails, "F3 分类 TableMissing 纯文本 NotFound",
-                FeishuSync.ClassifyError("读取记录失败：[1254040] NotFound", 0, 0) == FeishuErrorKind.TableMissing, "");
+            Check(lines, ref fails, "F3 分类 CalendarMissing 404/191000族/日历文案",
+                FeishuSync.ClassifyError("读取日历日程失败：[191000] calendar not found", 200, 191000) == FeishuErrorKind.CalendarMissing
+                && FeishuSync.ClassifyError("读取日历日程失败：[191003] calendar is deleted", 200, 191003) == FeishuErrorKind.CalendarMissing
+                && FeishuSync.ClassifyError("读取失败", 404, 0) == FeishuErrorKind.CalendarMissing
+                && FeishuSync.ClassifyError("读取日历日程失败：[191000] calendar not found", 0, 0) == FeishuErrorKind.CalendarMissing, "");
             Check(lines, ref fails, "F3 分类 Network 超时/WebException/网络错误",
                 FeishuSync.ClassifyError("The operation has timed out", 0, 0) == FeishuErrorKind.Network
                 && FeishuSync.ClassifyError("Unable to connect to the remote server", 0, 0) == FeishuErrorKind.Network
@@ -638,24 +871,17 @@ namespace ChinaClock
                 && FeishuSync.ClassifyError("请求被中止: 请求已取消。", 0, 0) == FeishuErrorKind.Network, "");
             Check(lines, ref fails, "R3 分类 未知文本0状态0业务码=Other(不再兜底Network)",
                 FeishuSync.ClassifyError("说不清的失败", 0, 0) == FeishuErrorKind.Other, "");
-            // R2：装饰文案（表格可能被删除）必须不再反过来当分类信号——超时+装饰文案仍是 Network
+            // R2：装饰文案（日历可能被删除）必须不再反过来当分类信号——超时+装饰文案仍是 Network；
+            // BotMissing 含"not found"但机器人信号优先（顺序即优先级）
             Check(lines, ref fails, "R2 分类 超时+被删装饰文案=Network(不被装饰带偏)",
-                FeishuSync.ClassifyError("读取记录失败：The operation has timed out（表格可能被删除，可在飞书同步设置中重新连接）", 0, 0) == FeishuErrorKind.Network, "");
-            Check(lines, ref fails, "R2 错误装饰 仅TableMissing追加被删提示",
-                FeishuSync.DecorateLoadError("读取数据表失败：[1254040] NotFound", FeishuErrorKind.TableMissing).Contains("（表格可能被删除")
+                FeishuSync.ClassifyError("读取日历日程失败：The operation has timed out（同步日历可能被删除，可在飞书同步设置中重新连接）", 0, 0) == FeishuErrorKind.Network, "");
+            Check(lines, ref fails, "R2 错误装饰 仅CalendarMissing追加被删提示",
+                FeishuSync.DecorateLoadError("读取日历日程失败：[191000] calendar not found", FeishuErrorKind.CalendarMissing).Contains("（同步日历可能被删除")
                 && FeishuSync.DecorateLoadError("网络错误", FeishuErrorKind.Network) == "网络错误"
                 && FeishuSync.DecorateLoadError("", FeishuErrorKind.Other) == "", "");
             Check(lines, ref fails, "F3 分类 Other 拿不准(有状态但不匹配任何信号)",
                 FeishuSync.ClassifyError("远端未收敛，将在下次轮询重试：", 200, 0) == FeishuErrorKind.Other
                 && FeishuSync.ClassifyError("奇怪的失败", 500, 999) == FeishuErrorKind.Other, "");
-
-            // R1b：空列护栏判定四组合——仅"远端全空 && 基线非空"才拦截；
-            // 基线为空时 Merge(∅,local,∅)=local 本地不会被清空，放行
-            Check(lines, ref fails, "R1 空列护栏判定 四组合",
-                FeishuSync.ShouldGuardEmptyRemote(true, true)
-                && !FeishuSync.ShouldGuardEmptyRemote(true, false)
-                && !FeishuSync.ShouldGuardEmptyRemote(false, true)
-                && !FeishuSync.ShouldGuardEmptyRemote(false, false), "");
 
             // R3a：分类名持久化格式（Settings.FeishuLastErrorKind）——不碰真实
             // settings.ini 也能测：枚举名 ToString ↔ ParseErrorKind 严格往返，
@@ -664,39 +890,23 @@ namespace ChinaClock
                 bool kindRoundTrip = true; string kindBad = "";
                 foreach (FeishuErrorKind k in Enum.GetValues(typeof(FeishuErrorKind)))
                     if (FeishuSync.ParseErrorKind(k.ToString()) != k) { kindRoundTrip = false; kindBad = k.ToString(); }
-                Check(lines, ref fails, "R3 分类名持久化往返 全枚举成员(含ColumnMissing)", kindRoundTrip, kindBad);
+                Check(lines, ref fails, "R3 分类名持久化往返 全枚举成员(含CalendarMissing/BotMissing)", kindRoundTrip, kindBad);
             }
             Check(lines, ref fails, "R3 分类名解析 空/未知=None且忽略大小写",
                 FeishuSync.ParseErrorKind(null) == FeishuErrorKind.None
                 && FeishuSync.ParseErrorKind("") == FeishuErrorKind.None
                 && FeishuSync.ParseErrorKind("垃圾文本") == FeishuErrorKind.None
-                // U0：数字串不能借 Enum.TryParse 伪装成合法分类（"5"=FieldMissing、"99"越界）
+                // U0：数字串不能借 Enum.TryParse 伪装成合法分类（"5"=BotMissing、"99"越界）
                 && FeishuSync.ParseErrorKind("5") == FeishuErrorKind.None
                 && FeishuSync.ParseErrorKind("99") == FeishuErrorKind.None
-                && FeishuSync.ParseErrorKind("columnmissing") == FeishuErrorKind.ColumnMissing, "");
+                // 旧版遗留分类名（TableMissing/FieldMissing/ColumnMissing）不再识别 → None 兜底
+                && FeishuSync.ParseErrorKind("tablemissing") == FeishuErrorKind.None
+                && FeishuSync.ParseErrorKind("fieldmissing") == FeishuErrorKind.None
+                && FeishuSync.ParseErrorKind("calendarmissing") == FeishuErrorKind.CalendarMissing, "");
 
             // R4：token 缓存主动失效
             FeishuApi.InvalidateToken();
             Check(lines, ref fails, "R4 InvalidateToken 后 HasCachedToken=false", !FeishuApi.HasCachedToken, "");
-
-            // F1 ShouldSelfHealField：仅字段缺失才补「解析」列重试；权限/网络等直接 fatal
-            Check(lines, ref fails, "F1 自愈判定 FieldNameNotFound=true",
-                FeishuSync.ShouldSelfHealField("上传日程失败：[1254045] FieldNameNotFound: Not exist field", 1254045)
-                && FeishuSync.ShouldSelfHealField("上传日程失败：[1254045] FieldNameNotFound", 0), "");
-            Check(lines, ref fails, "F1 自愈判定 权限/网络/未知错误=false",
-                !FeishuSync.ShouldSelfHealField("读取记录失败：[91403] Permission denied", 91403)
-                && !FeishuSync.ShouldSelfHealField("网络错误", 0)
-                && !FeishuSync.ShouldSelfHealField("上传日程失败：[999] SomethingElse", 999), "");
-
-            // F5 RemoteAllEmpty：「日程」列整体为空 = 列可能被改名的信号；空表不触发
-            Check(lines, ref fails, "F5 空列判定 全空=true",
-                FeishuSync.RemoteAllEmpty(new List<string> { "", "" }), "");
-            Check(lines, ref fails, "F5 空列判定 混合有值=false",
-                !FeishuSync.RemoteAllEmpty(new List<string> { "", "2026-01-01|x" }), "");
-            Check(lines, ref fails, "F5 空列判定 空表/null=false",
-                !FeishuSync.RemoteAllEmpty(new List<string>()) && !FeishuSync.RemoteAllEmpty(null), "");
-            Check(lines, ref fails, "F5 空列判定 空白/null元素视同空",
-                FeishuSync.RemoteAllEmpty(new List<string> { "  ", null }), "");
 
             // F6 通知优先级：fatal 一律按失败标题+节流，无论 changed
             Check(lines, ref fails, "F6 通知 fatal优先于changed(变更+失败=失败)",
@@ -711,8 +921,8 @@ namespace ChinaClock
             Check(lines, ref fails, "U1 状态推导 五态与恰缺其一",
                 FeishuSync.DeriveState(false, false, false, "") == FeishuUiState.Unconfigured
                 && FeishuSync.DeriveState(false, false, true, "") == FeishuUiState.Unconfigured
-                && FeishuSync.DeriveState(true, false, true, "") == FeishuUiState.ConnectFailed   // 有凭据缺表格
-                && FeishuSync.DeriveState(false, true, true, "") == FeishuUiState.ConnectFailed   // 有表格缺凭据
+                && FeishuSync.DeriveState(true, false, true, "") == FeishuUiState.ConnectFailed   // 有凭据缺日历
+                && FeishuSync.DeriveState(false, true, true, "") == FeishuUiState.ConnectFailed   // 有日历缺凭据
                 && FeishuSync.DeriveState(true, true, false, "") == FeishuUiState.Paused
                 && FeishuSync.DeriveState(true, true, false, "err") == FeishuUiState.Paused       // 暂停优先于 Error
                 && FeishuSync.DeriveState(true, true, true, "err") == FeishuUiState.Error
@@ -722,10 +932,10 @@ namespace ChinaClock
                 string kindSaved = Settings.FeishuLastErrorKind, errSaved = Settings.FeishuLastError;
                 try
                 {
-                    Settings.FeishuLastErrorKind = "FieldMissing"; Settings.FeishuLastError = "随便什么文本";
-                    bool byName = FeishuSync.CurrentErrorKind() == FeishuErrorKind.FieldMissing; // 持久化名优先
-                    Settings.FeishuLastErrorKind = ""; Settings.FeishuLastError = "上传日程失败：[1254045] FieldNameNotFound";
-                    bool byText = FeishuSync.CurrentErrorKind() == FeishuErrorKind.FieldMissing; // 旧数据文本回退
+                    Settings.FeishuLastErrorKind = "BotMissing"; Settings.FeishuLastError = "随便什么文本";
+                    bool byName = FeishuSync.CurrentErrorKind() == FeishuErrorKind.BotMissing; // 持久化名优先
+                    Settings.FeishuLastErrorKind = ""; Settings.FeishuLastError = "创建日历失败：[190007] app bot_id not found";
+                    bool byText = FeishuSync.CurrentErrorKind() == FeishuErrorKind.BotMissing; // 旧数据文本回退
                     Settings.FeishuLastErrorKind = ""; Settings.FeishuLastError = "说不清的失败";
                     bool toOther = FeishuSync.CurrentErrorKind() == FeishuErrorKind.Other;       // 仍拿不准 → Other
                     Check(lines, ref fails, "U1 当前错误分类 持久化名优先/文本回退/兜底Other", byName && byText && toOther, "");
@@ -737,16 +947,16 @@ namespace ChinaClock
             // now 用固定值保证跨日运行结果稳定；同日给 HH:mm、跨日给 MM-dd HH:mm（V3）
             DateTime u2Now = new DateTime(2026, 12, 1, 10, 0, 0);
             Check(lines, ref fails, "U2 摘要 Unconfigured/ConnectFailed 固定文案",
-                FeishuSync.StatusSummary(FeishuUiState.Unconfigured, "", 2, "", u2Now) == "未配置 · 可与手机 / 其他电脑互通"
+                FeishuSync.StatusSummary(FeishuUiState.Unconfigured, "", 2, "", u2Now) == "未配置 · 日程可同步到飞书日历（手机可看可改）"
                 && FeishuSync.StatusSummary(FeishuUiState.ConnectFailed, "", 2, "", u2Now) == "连接未完成 · 点击查看", "");
             Check(lines, ref fails, "U2 摘要 Paused 有/无上次时间两形态",
                 FeishuSync.StatusSummary(FeishuUiState.Paused, "2026-12-01 19:04", 2, "", u2Now) == "已连接 · 自动同步已暂停 · 上次 19:04"
                 && FeishuSync.StatusSummary(FeishuUiState.Paused, "", 2, "", u2Now) == "已连接 · 自动同步已暂停"
                 && FeishuSync.StatusSummary(FeishuUiState.Paused, "不是时间", 2, "", u2Now) == "已连接 · 自动同步已暂停", "");
-            Check(lines, ref fails, "U2 摘要 Syncing 轮询间隔/上次/尚未/异常间隔回落",
+            Check(lines, ref fails, "U2 摘要 Syncing 轮询间隔/上次/尚未/异常间隔回落10",
                 FeishuSync.StatusSummary(FeishuUiState.Syncing, "2026-12-01 09:30", 5, "", u2Now) == "已连接 · 每 5 分钟自动同步 · 上次 09:30"
-                && FeishuSync.StatusSummary(FeishuUiState.Syncing, "", 2, "", u2Now) == "已连接 · 每 2 分钟自动同步 · 尚未同步"
-                && FeishuSync.StatusSummary(FeishuUiState.Syncing, "2026-12-01 09:30", 0, "", u2Now) == "已连接 · 每 2 分钟自动同步 · 上次 09:30", "");
+                && FeishuSync.StatusSummary(FeishuUiState.Syncing, "", 10, "", u2Now) == "已连接 · 每 10 分钟自动同步 · 尚未同步"
+                && FeishuSync.StatusSummary(FeishuUiState.Syncing, "2026-12-01 09:30", 0, "", u2Now) == "已连接 · 每 10 分钟自动同步 · 上次 09:30", "");
             Check(lines, ref fails, "U2 摘要 Error 单行限48字+省略号+换行折空格",
                 FeishuSync.StatusSummary(FeishuUiState.Error, "", 2, new string('x', 48), u2Now) == "同步失败：" + new string('x', 48)
                 && FeishuSync.StatusSummary(FeishuUiState.Error, "", 2, new string('x', 60), u2Now).Length == "同步失败：".Length + 49
@@ -759,24 +969,22 @@ namespace ChinaClock
                 && FeishuSync.ShortTime("", u2Now) == ""
                 && FeishuSync.ShortTime("不是时间", u2Now) == "", "");
 
-            // U3：Error 态按 Kind 的提示与按钮映射（含 ColumnMissing 绝不提供修复）
+            // U3：Error 态按 Kind 的提示与按钮映射（BotMissing 不提供修复——机器人能力只能在后台手动添加）
             {
                 bool rep, rec, foc; string hint; bool all = true; string bad = "";
-                hint = FeishuSync.ErrorHint(FeishuErrorKind.FieldMissing, out rep, out rec, out foc);
-                if (!(rep && !rec && !foc && hint.Contains("解析"))) { all = false; bad = "FieldMissing"; }
+                hint = FeishuSync.ErrorHint(FeishuErrorKind.BotMissing, out rep, out rec, out foc);
+                if (!(!rep && !rec && !foc && hint.Contains("机器人"))) { all = false; bad = "BotMissing"; }
                 hint = FeishuSync.ErrorHint(FeishuErrorKind.Permission, out rep, out rec, out foc);
-                if (!(rep && !rec && !foc && hint.Contains("bitable:app"))) { all = false; bad += "/Permission"; }
+                if (!(rep && !rec && !foc && hint.Contains("calendar:calendar"))) { all = false; bad += "/Permission"; }
                 hint = FeishuSync.ErrorHint(FeishuErrorKind.Credential, out rep, out rec, out foc);
                 if (!(!rep && !rec && foc && hint.Contains("凭据"))) { all = false; bad += "/Credential"; }
-                hint = FeishuSync.ErrorHint(FeishuErrorKind.TableMissing, out rep, out rec, out foc);
-                if (!(!rep && rec && !foc && hint.Contains("新建"))) { all = false; bad += "/TableMissing"; }
-                hint = FeishuSync.ErrorHint(FeishuErrorKind.ColumnMissing, out rep, out rec, out foc);
-                if (!(!rep && !rec && !foc && hint.Contains("日程"))) { all = false; bad += "/ColumnMissing"; }
+                hint = FeishuSync.ErrorHint(FeishuErrorKind.CalendarMissing, out rep, out rec, out foc);
+                if (!(!rep && rec && !foc && hint.Contains("新建"))) { all = false; bad += "/CalendarMissing"; }
                 hint = FeishuSync.ErrorHint(FeishuErrorKind.Network, out rep, out rec, out foc);
                 if (!(!rep && !rec && !foc && hint.Length > 0)) { all = false; bad += "/Network"; }
                 hint = FeishuSync.ErrorHint(FeishuErrorKind.Other, out rep, out rec, out foc);
                 if (!(rep && !rec && !foc)) { all = false; bad += "/Other"; }
-                Check(lines, ref fails, "U3 提示映射 七类Kind的修复/建表/聚焦组合", all, bad);
+                Check(lines, ref fails, "U3 提示映射 六类Kind的修复/建日历/聚焦组合", all, bad);
             }
 
             // ---- Z1/Z2：主时区跟随系统（Settings 解析迁移 + MainClock 跟随/切换判定）----
@@ -882,15 +1090,19 @@ namespace ChinaClock
                 try { Directory.Delete(agendaDirT3, true); } catch { }
             }
 
-            // S03 pending 恢复：快照写失败后的共同基线必须可恢复——用 pending 内容
-            // 作为基线时，远端删除不会把条目复活（旧基线会复活）
+            // S03（v1.5 值对账版）：状态丢失/写失败不产生灾难——下轮重新对账收敛。
+            // 远端两事件都被删且本地未改 → 删除传播；同轮再对账（新状态/新本地）零操作
             {
-                List<string> pendingT3 = new List<string> { "2026-12-01|A", "2026-12-02|B" };
-                List<string> withPending = FeishuSync.Merge(pendingT3, pendingT3, new List<string>());
-                List<string> withOld = FeishuSync.Merge(new List<string> { "2026-12-01|A" }, pendingT3, new List<string>());
-                Check(lines, ref fails, "S03 pending 基线恢复后远端删除不复活",
-                    withPending.Count == 0 && withOld.Count == 1 && withOld.Contains("2026-12-02|B"),
-                    withPending.Count + "/" + withOld.Count);
+                var stS3 = new Dictionary<string, string>();
+                stS3["e1"] = "2026-12-01|A"; stS3["e2"] = "2026-12-02|B";
+                var localS3 = new List<string> { "2026-12-01|A", "2026-12-02|B" };
+                FeishuCalMap.CalPlan pS3a = FeishuCalMap.Reconcile(localS3, new List<FeishuCalMap.RemoteEvent>(), stS3);
+                FeishuCalMap.CalPlan pS3b = FeishuCalMap.Reconcile(
+                    new List<string>(), pS3a == null ? new List<FeishuCalMap.RemoteEvent>() : new List<FeishuCalMap.RemoteEvent>(), pS3a.NewState);
+                Check(lines, ref fails, "S03 值对账 删除传播+下一轮零操作(状态收敛)",
+                    pS3a.RemoveLocal.Contains("2026-12-01|A") && pS3a.RemoveLocal.Contains("2026-12-02|B")
+                    && pS3a.NewState.Count == 0 && pS3b.CreateLines.Count == 0 && pS3b.RemoveLocal.Count == 0,
+                    (pS3a == null ? "(null)" : pS3a.RemoveLocal.Count + "/" + pS3a.NewState.Count));
             }
 
             // S04 未解析行不参与删除推导：同步域只认可解析行
@@ -930,18 +1142,20 @@ namespace ChinaClock
             List<string> aliasCanon = AgendaStore.CanonicalLines(new List<string> { "yearly 5-20|A", "每年 05-20|A" });
             Check(lines, ref fails, "同步身份 别名规范化去重", aliasCanon.Count == 1 && aliasCanon[0] == "每年 05-20|A",
                 aliasCanon.Count > 0 ? aliasCanon[0] : "");
-            List<string> revR1 = FeishuSync.Merge(new List<string> { "yearly 5-20|A" },
-                new List<string> { "每年 05-20|A" }, new List<string>());
-            List<string> revR2 = FeishuSync.Merge(revR1, revR1, new List<string>());
-            Check(lines, ref fails, "同步身份 远端删除两轮不复活(别名)",
-                revR1.Count == 1 && revR1[0] == "每年 05-20|A" && revR2.Count == 0,
-                string.Join(",", revR2.ToArray()));
-            string snapT2 = Path.Combine(Path.GetTempPath(), "chinaclock-selftest-snap2.txt");
-            FeishuSync.SaveSnapshotTo(snapT2, new List<string> { "yearly 5-20|B" }, "appT2");
-            List<string> snapCanon = FeishuSync.LoadSnapshotFrom(snapT2, "appT2");
-            Check(lines, ref fails, "快照 旧别名行加载时迁移规范形",
-                snapCanon.Count == 1 && snapCanon[0] == "每年 05-20|B", snapCanon.Count > 0 ? snapCanon[0] : "");
-            try { File.Delete(snapT2); } catch { }
+            // 值对账版：别名行被手机端删除 → 第一轮删除传播（本地行移除、状态丢弃），
+            // 第二轮（新状态/新本地）零操作——删除不复活
+            {
+                var revSt = new Dictionary<string, string>();
+                revSt["e1"] = "每年 05-20|A";
+                FeishuCalMap.CalPlan revP1 = FeishuCalMap.Reconcile(
+                    new List<string> { "每年 05-20|A" }, new List<FeishuCalMap.RemoteEvent>(), revSt);
+                FeishuCalMap.CalPlan revP2 = FeishuCalMap.Reconcile(
+                    new List<string>(), new List<FeishuCalMap.RemoteEvent>(), revP1.NewState);
+                Check(lines, ref fails, "同步身份 远端删除两轮不复活(值对账)",
+                    revP1.RemoveLocal.Contains("每年 05-20|A") && revP1.NewState.Count == 0
+                    && revP2.CreateLines.Count == 0 && revP2.RemoveLocal.Count == 0 && !revP2.GuardTripped,
+                    revP1.RemoveLocal.Count + "/" + revP2.CreateLines.Count);
+            }
 
             // R02 读取失败/边界查询不抛：底层农历范围外的 Has 按不发生返回
             bool edgeHasOk = false; string edgeHasErr = "";
@@ -1102,7 +1316,8 @@ namespace ChinaClock
         private static void Check(List<string> lines, ref int fails, string name, bool ok, string detail)
         {
             if (!ok) fails++;
-            lines.Add((ok ? "[PASS] " : "[FAIL] ") + name + (ok || detail.Length == 0 ? "" : "  -> 实际: " + detail));
+            string d = detail ?? ""; // detail 由调用方表达式拼出，失败路径可能为 null——防护后测试能跑完并暴露全部失败点
+            lines.Add((ok ? "[PASS] " : "[FAIL] ") + name + (ok || d.Length == 0 ? "" : "  -> 实际: " + d));
         }
     }
 
@@ -1136,10 +1351,9 @@ namespace ChinaClock
         public static bool FeishuEnabled = false;
         public static string FeishuAppId = "";
         public static string FeishuSecretEnc = "";
-        public static string FeishuTableApp = "";   // 多维表格 app_token
-        public static string FeishuTableId = "";
-        public static string FeishuDocUrl = "";     // 表格打开链接（手机端入口）
-        public static int FeishuPollMinutes = 2;    // 轮询间隔（分钟，1/2/5/10）
+        public static string FeishuCalId = "";      // 共享日历 calendar_id（v1.5 起同步目标=飞书日历）
+        public static string FeishuOpenId = "";     // 授权用户 open_id（非敏感；重连/修复时补授权用）
+        public static int FeishuPollMinutes = 10;   // 轮询间隔（分钟，1/2/5/10/30；默认 10——免费版 1 万次/月额度友好）
         public static string FeishuLastSync = "";
         // F2：最近一次同步失败的持久化状态（此前失败只靠气泡、30 分钟节流即逝，
         // 设置窗完全看不到故障）。时间统一 yyyy-MM-dd HH:mm，与 FeishuLastSync 同格式；
@@ -1200,9 +1414,8 @@ namespace ChinaClock
                 case "FeishuEnabled": FeishuEnabled = GetBool(v, FeishuEnabled); break;
                 case "FeishuAppId": FeishuAppId = v; break;
                 case "FeishuSecretEnc": FeishuSecretEnc = v; break;
-                case "FeishuTableApp": FeishuTableApp = v; break;
-                case "FeishuTableId": FeishuTableId = v; break;
-                case "FeishuDocUrl": FeishuDocUrl = v; break;
+                case "FeishuCalId": FeishuCalId = v; break;   // v1.5：旧键 FeishuTableApp/TableId/DocUrl 不再读取（ini 未知键自然忽略）
+                case "FeishuOpenId": FeishuOpenId = v; break;
                 case "FeishuPollMinutes": FeishuPollMinutes = GetInt(v, FeishuPollMinutes); break;
                 case "FeishuLastSync": FeishuLastSync = v; break;
                 case "FeishuLastError": FeishuLastError = v; break;      // F2
@@ -1262,9 +1475,8 @@ namespace ChinaClock
                 lines.Add("FeishuEnabled=" + FeishuEnabled);
                 lines.Add("FeishuAppId=" + FeishuAppId);
                 lines.Add("FeishuSecretEnc=" + FeishuSecretEnc);
-                lines.Add("FeishuTableApp=" + FeishuTableApp);
-                lines.Add("FeishuTableId=" + FeishuTableId);
-                lines.Add("FeishuDocUrl=" + FeishuDocUrl);
+                lines.Add("FeishuCalId=" + FeishuCalId);
+                lines.Add("FeishuOpenId=" + FeishuOpenId);
                 lines.Add("FeishuPollMinutes=" + FeishuPollMinutes);
                 lines.Add("FeishuLastSync=" + FeishuLastSync);
                 lines.Add("FeishuLastError=" + FeishuLastError);      // F2：失败状态持久化
@@ -5694,14 +5906,39 @@ namespace ChinaClock
         }
     }
 
-    // 飞书开放平台最小客户端：tenant_access_token（2h 缓存）+ 多维表格记录
-    // + 云文档链接分享。全部 HTTPS REST（HttpWebRequest + Json），零第三方依赖。
-    // 权限只需两个 scope：bitable:app（多维表格）与 drive:drive（自动建表后的链接分享）
+    // 飞书开放平台最小客户端：tenant_access_token（2h 缓存）+ 共享日历/日程 CRUD
+    // + 手机号换 open_id。全部 HTTPS REST（HttpWebRequest + Json），零第三方依赖。
+    // v1.5 起同步目标从多维表格换成日历（手机端日历视图可看可改）：
+    // 权限只需两个 scope：calendar:calendar（日历与日程）与 contact:user.id:readonly
+    //（手机号换 open_id，把共享日历授权给用户）。日历 API 用应用身份时要求
+    // 应用已添加「机器人」能力（错误码 190007 → BotMissing 分类引导）
     internal static class FeishuApi
     {
         public const string ConsoleUrl = "https://open.feishu.cn/app";
-        public const string ScopeBitable = "bitable:app"; // 查看、评论、编辑和管理多维表格
-        public const string ScopeDrive = "drive:drive";   // 查看、编辑和管理云空间中所有文件
+        public const string ScopeCalendar = "calendar:calendar";         // 查看、创建及更新日历与日程
+        public const string ScopeContactId = "contact:user.id:readonly"; // 通过手机号或邮箱获取用户 ID
+
+        // C1：Windows 时区 Id → IANA 时区 Id（MainTzOptions 的 11 个候选全覆盖）。
+        // 事件的 timezone 字段影响客户端展示与 FREQ=YEARLY 重复锚定日；未知 Id
+        // 回退 Asia/Shanghai（默认主时区）
+        public static string IanaTz(string windowsId)
+        {
+            switch (windowsId == null ? "" : windowsId.Trim())
+            {
+                case "China Standard Time": return "Asia/Shanghai";
+                case "UTC": return "Etc/UTC";
+                case "GMT Standard Time": return "Europe/London";
+                case "Eastern Standard Time": return "America/New_York";
+                case "Pacific Standard Time": return "America/Los_Angeles";
+                case "Tokyo Standard Time": return "Asia/Tokyo";
+                case "Singapore Standard Time": return "Asia/Singapore";
+                case "AUS Eastern Standard Time": return "Australia/Sydney";
+                case "SE Asia Standard Time": return "Asia/Bangkok";
+                case "Arabian Standard Time": return "Asia/Dubai";
+                case "Russia Time Zone 3": return "Europe/Moscow";
+                default: return "Asia/Shanghai";
+            }
+        }
 
         private static string _token = "";
         private static DateTime _tokenExp = DateTime.MinValue;
@@ -5856,32 +6093,29 @@ namespace ChinaClock
 
         private static bool CodeOk(Dictionary<string, object> d) { return d != null && (int)Json.Num(d, "code", -1) == 0; }
 
-        // 新建多维表格（含一个空数据表）。真实响应包裹在 data.app 下（实测）：
-        // {"code":0,"data":{"app":{"app_token":..,"default_table_id":..,"url":..}},"msg":"success"}
-        // 成功返回 app_token，并经 out 带回 default_table_id 与打开链接（可空）
-        public static string BitableCreate(string name, out string tableId, out string url)
+        // 创建共享日历（应用身份，要求应用已添加「机器人」能力）→ calendar_id。
+        // 真实响应包裹在 data.calendar 下（文档口径）：{"code":0,"data":{"calendar":{"calendar_id":..}}}
+        public static string CalCreate(string name)
         {
-            tableId = null;
-            url = null;
             string tk = GetToken(false);
             if (tk == null) return null;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps", "POST",
-                "{\"name\":" + Json.Encode(name) + "}", tk, out st);
-            var top = Json.Obj(Json.Parse(resp));
-            var data = top != null ? Json.Obj(Json.Val(top, "data")) : null;
-            var app = data != null ? Json.Obj(Json.Val(data, "app")) : null;
-            if (app == null || string.IsNullOrEmpty(Json.Str(app, "app_token")))
+            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars", "POST",
+                "{\"summary\":" + Json.Encode(name) + ",\"permissions\":\"private\"}", tk, out st);
+            var d = Json.Obj(Json.Parse(resp));
+            var data = d != null ? Json.Obj(Json.Val(d, "data")) : null;
+            var cal = data != null ? Json.Obj(Json.Val(data, "calendar")) : null;
+            string calId = cal != null ? Json.Str(cal, "calendar_id") : null;
+            if (string.IsNullOrEmpty(calId) && data != null) calId = Json.Str(data, "calendar_id"); // 兼容无包裹差异
+            if (string.IsNullOrEmpty(calId))
             {
-                LastError = Describe(top, "创建表格");
+                LastError = Describe(d, "创建日历");
                 // code=0 却取不到字段 → 响应结构与预期不符，附原始片段便于定位
-                if (top != null && (int)Json.Num(top, "code", -1) == 0)
+                if (d != null && (int)Json.Num(d, "code", -1) == 0)
                     LastError += "\n（响应结构与预期不符，原始内容：" + Truncate(resp, 200) + "）";
                 return null;
             }
-            tableId = Json.Str(app, "default_table_id");
-            url = Json.Str(app, "url");
-            return Json.Str(app, "app_token");
+            return calId;
         }
 
         private static string Truncate(string s, int n)
@@ -5890,205 +6124,180 @@ namespace ChinaClock
             return s.Length <= n ? s : s.Substring(0, n) + "…";
         }
 
-        // 默认数据表 id（列表取第一个）
-        public static string BitableDefaultTable(string appToken)
+        // 把用户加为日历成员（writer=编辑者，手机端可直接增删改日程）。
+        // 重复授权（成员已存在）按成功处理——Repair 的 best-effort 重授权不误报
+        public static bool CalAclAdd(string calId, string openId)
+        {
+            string tk = GetToken(false);
+            if (tk == null) return false;
+            int st;
+            string body = "{\"role\":\"writer\",\"scope\":{\"type\":\"user\",\"user_id\":" + Json.Encode(openId) + "}}";
+            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
+                "/acls?user_id_type=open_id", "POST", body, tk, out st);
+            if (CodeOk(Json.Obj(Json.Parse(resp)))) return true;
+            string low = (LastError ?? "").ToLowerInvariant();
+            if (low.Contains("exist") || low.Contains("already") || low.Contains("重复") || low.Contains("已存在"))
+                return true;
+            LastError = Describe(Json.Obj(Json.Parse(resp)), "日历授权");
+            return false;
+        }
+
+        // 在日历上创建日程（body 由映射层 FeishuCalMap.LineToEventBody 拼好）→ event_id。
+        // idemKey 幂等键（32-128 字符）：重试/状态丢失重推不会产生重复事件
+        public static string EventCreate(string calId, string body, string idemKey)
         {
             string tk = GetToken(false);
             if (tk == null) return null;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken + "/tables?page_size=20",
-                "GET", null, tk, out st);
-            var data = Json.Obj(Json.Val(Json.Obj(Json.Parse(resp)), "data"));
-            List<object> items = data != null ? Json.Arr(Json.Val(data, "items")) : null;
-            if (items != null && items.Count > 0)
+            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
+                "/events?idempotency_key=" + Uri.EscapeDataString(idemKey), "POST", body, tk, out st);
+            var d = Json.Obj(Json.Parse(resp));
+            var data = d != null ? Json.Obj(Json.Val(d, "data")) : null;
+            var ev = data != null ? Json.Obj(Json.Val(data, "event")) : null;
+            string evId = ev != null ? Json.Str(ev, "event_id") : null;
+            if (string.IsNullOrEmpty(evId))
             {
-                var t = Json.Obj(items[0]);
-                if (t != null && !string.IsNullOrEmpty(Json.Str(t, "table_id"))) return Json.Str(t, "table_id");
+                LastError = Describe(d, "创建日程");
+                if (d != null && (int)Json.Num(d, "code", -1) == 0)
+                    LastError += "\n（响应结构与预期不符，原始内容：" + Truncate(resp, 200) + "）";
+                return null;
             }
-            LastError = Describe(Json.Obj(Json.Parse(resp)), "读取数据表");
-            return null;
+            return evId;
         }
 
-        // 注：meta（GET /apps/{token}）响应的 data.app 不含 url，打开链接只在建表
-        // 响应里有——保存后复用，不做二次获取
-
-        // 字段是否存在（只读检查，绝不创建）。与 FieldEnsure 的区别：缺字段时只返回
-        // false、不改表结构——F5「日程」列护栏必须先探后判，绝不能顺手把「日程」列
-        // 建回来（见 F1：自动补列仅限展示列「解析」）。
-        // 失败（网络/权限/token）同样返回 false 但置 LastError；字段确实不存在时
-        // LastError 保持空串，调用方据此区分"检查失败"与"字段缺失"
-        public static bool FieldExists(string appToken, string tableId, string fieldName)
+        // 更新日程（body 只含要改的字段；本地编辑同标题行判为编辑时使用，保住事件身份）
+        public static bool EventPatch(string calId, string eventId, string body)
         {
             string tk = GetToken(false);
             if (tk == null) return false;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
-                "/tables/" + tableId + "/fields?page_size=100", "GET", null, tk, out st);
-            var data = Json.Obj(Json.Val(Json.Obj(Json.Parse(resp)), "data"));
-            List<object> items = data != null ? Json.Arr(Json.Val(data, "items")) : null;
-            if (items == null) { LastError = Describe(Json.Obj(Json.Parse(resp)), "读取字段"); return false; }
-            foreach (object o in items)
-            {
-                var f = Json.Obj(o);
-                if (f != null && Json.Str(f, "field_name") == fieldName) return true;
-            }
+            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
+                "/events/" + eventId, "PATCH", body, tk, out st);
+            if (CodeOk(Json.Obj(Json.Parse(resp)))) return true;
+            LastError = Describe(Json.Obj(Json.Parse(resp)), "更新日程");
             return false;
         }
 
-        // 确保文本字段存在（type 1 = 多行文本）；已存在则跳过
-        public static bool FieldEnsure(string appToken, string tableId, string fieldName)
+        // 删除日程。目标已不存在（event/calendar 级 404 族）按成功处理——删除天然幂等，
+        // 重试与状态丢失重推都不会卡死
+        public static bool EventDelete(string calId, string eventId)
         {
-            if (FieldExists(appToken, tableId, fieldName)) return true; // 已存在则跳过
             string tk = GetToken(false);
             if (tk == null) return false;
             int st;
-            string resp2 = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
-                "/tables/" + tableId + "/fields", "POST",
-                "{\"field_name\":" + Json.Encode(fieldName) + ",\"type\":1}", tk, out st);
-            if (!CodeOk(Json.Obj(Json.Parse(resp2)))) { LastError = Describe(Json.Obj(Json.Parse(resp2)), "创建字段"); return false; }
-            return true;
+            string resp = HttpJson("https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
+                "/events/" + eventId, "DELETE", null, tk, out st);
+            if (CodeOk(Json.Obj(Json.Parse(resp)))) return true;
+            int code = (int)Json.Num(Json.Obj(Json.Parse(resp)), "code", -1);
+            if (code == 193001 || code == 193003 || code == 191000 || code == 191003) return true;
+            LastError = Describe(Json.Obj(Json.Parse(resp)), "删除日程");
+            return false;
         }
 
-        // Bitable 文本字段取值：search 返回 segment 数组 [{"text":..}]，兼容纯字符串
-        internal static string FieldText(object v)
+        // 全量拉取日历日程（固定大窗口 + 分页）。文档口径：不传时间窗口时"一次性返回、
+        // 不分页、受 page_size 截断"——截断被对账误读为批量删除会触发误删，因此固定
+        // 1970–2100 窗口强制走分页（重复游标/空游标/页数上限保护与旧 RecordsLoad 同构）
+        public static bool EventsList(string calId, List<string> ids, List<Dictionary<string, object>> events)
         {
-            List<object> arr = v as List<object>;
-            if (arr != null)
-            {
-                var sb = new StringBuilder();
-                foreach (object seg in arr)
-                {
-                    var sd = Json.Obj(seg);
-                    if (sd != null) { string t = Json.Str(sd, "text"); if (t != null) sb.Append(t); }
-                    else if (seg is string) sb.Append((string)seg);
-                }
-                return sb.ToString();
-            }
-            return v as string;
-        }
-
-        // 全量拉取记录（分页）→ 平行数组 lines/ids（lines[i] 对应 ids[i]）
-        // 审查 T05：page_size/page_token 是 URL query 参数（官方 SDK 走 add_query），
-        // 放进 JSON body 会被忽略 → 多页表格反复读第一页。另加重复游标/空游标/页数上限保护
-        public static bool RecordsLoad(string appToken, string tableId, List<string> lines, List<string> ids)
-        {
+            ids.Clear();
+            events.Clear();
             string tk = GetToken(false);
             if (tk == null) return false;
-            lines.Clear();
-            ids.Clear();
             string pageToken = null;
             var seenTokens = new HashSet<string>();
-            const int MaxPages = 200; // 500/页 × 200 = 10 万条封顶，防游标异常时的无限循环
+            const int MaxPages = 100; // 500/页 × 100 = 5 万条封顶，防游标异常时的无限循环
             int pages = 0;
             while (true)
             {
-                string url = "https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
-                    "/tables/" + tableId + "/records/search?page_size=500" +
+                string url = "https://open.feishu.cn/open-apis/calendar/v4/calendars/" + calId +
+                    "/events?page_size=500&start_time=0&end_time=4102444800" +
                     (pageToken != null ? "&page_token=" + Uri.EscapeDataString(pageToken) : "");
                 int st;
-                string resp = HttpJson(url, "POST", "{}", tk, out st);
+                string resp = HttpJson(url, "GET", null, tk, out st);
                 var d = Json.Obj(Json.Parse(resp));
-                var data = Json.Obj(Json.Val(d, "data"));
-                if (!CodeOk(d) || data == null) { LastError = Describe(d, "读取记录"); return false; }
+                var data = d != null ? Json.Obj(Json.Val(d, "data")) : null;
+                if (!CodeOk(d) || data == null) { LastError = Describe(d, "读取日历日程"); return false; }
                 List<object> items = Json.Arr(Json.Val(data, "items"));
                 if (items != null)
                     foreach (object o in items)
                     {
-                        var rec = Json.Obj(o);
-                        if (rec == null) continue;
-                        var fields = Json.Obj(Json.Val(rec, "fields"));
-                        string rid = Json.Str(rec, "record_id");
-                        string line = fields != null ? FieldText(Json.Val(fields, FieldAgenda)) : null;
-                        // 占位保持 lines/ids 平行（缺 record_id 的记录用空串，删除阶段跳过）
-                        ids.Add(rid ?? "");
-                        lines.Add(line != null ? line.Trim() : "");
+                        var ev = Json.Obj(o);
+                        if (ev == null) continue;
+                        string eid = Json.Str(ev, "event_id");
+                        if (string.IsNullOrEmpty(eid)) continue;
+                        ids.Add(eid);
+                        events.Add(ev);
                     }
                 if (!(Json.Val(data, "has_more") is bool) || !(bool)Json.Val(data, "has_more")) break;
                 pageToken = Json.Str(data, "page_token");
-                if (string.IsNullOrEmpty(pageToken)) { LastError = "远端分页返回空 page_token，已中止读取以防空转"; return false; }
-                if (!seenTokens.Add(pageToken)) { LastError = "远端分页游标重复，已中止读取"; return false; }
-                if (++pages >= MaxPages) { LastError = "远端记录超过 " + MaxPages + " 页，超出同步能力上限"; return false; }
+                if (string.IsNullOrEmpty(pageToken)) { LastError = "日历分页返回空 page_token，已中止读取以防空转"; return false; }
+                if (!seenTokens.Add(pageToken)) { LastError = "日历分页游标重复，已中止读取"; return false; }
+                if (++pages >= MaxPages) { LastError = "日历日程超过 " + MaxPages + " 页，超出同步能力上限"; return false; }
             }
             return true;
         }
 
-        // Bitable 字段名统一常量（审查 T04）：建表/上传/读取共用，杜绝建「解析（自动生成）」
-        // 而写「解析」导致新表缺列、上传整批失败的契约断裂。旧版本建出的
-        // 「解析（自动生成）」列留作展示残留，不迁移也无害
-        public const string FieldAgenda = "日程";
-        public const string FieldParse = "解析";
-
-        // 批量新增（≤400/次，多维表格上限 500 内留余量）；fields：日程=原文，解析=可读摘要
-        public static bool RecordsCreate(string appToken, string tableId, List<string> lines)
+        // 日历可读性探测（Connect 复用/Repair 检查）。失败原因在 LastError
+        public static bool CalProbe(string calId)
         {
-            string tk = GetToken(false);
-            if (tk == null) return false;
-            for (int start = 0; start < lines.Count; start += 400)
-            {
-                var sb = new StringBuilder("{\"records\":[");
-                int end = Math.Min(start + 400, lines.Count);
-                for (int i = start; i < end; i++)
-                {
-                    if (i > start) sb.Append(',');
-                    sb.Append("{\"fields\":{\"").Append(FieldAgenda).Append("\":").Append(Json.Encode(lines[i]))
-                        .Append(",\"").Append(FieldParse).Append("\":").Append(Json.Encode(FeishuSync.DescribeLine(lines[i]))).Append("}}");
-                }
-                sb.Append("]}");
-                int st;
-                string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
-                    "/tables/" + tableId + "/records/batch_create", "POST", sb.ToString(), tk, out st);
-                if (!CodeOk(Json.Obj(Json.Parse(resp)))) { LastError = Describe(Json.Obj(Json.Parse(resp)), "上传日程"); return false; }
-            }
-            return true;
+            List<string> ids = new List<string>();
+            List<Dictionary<string, object>> evs = new List<Dictionary<string, object>>();
+            return EventsList(calId, ids, evs);
         }
 
-        // 批量删除（≤400/次）
-        public static bool RecordsDelete(string appToken, string tableId, List<string> recordIds)
+        // 手机号 → open_id（租户内查找；个人版租户即本人）。未匹配返回 null 并置 LastError
+        public static string UserIdByMobile(string mobile)
         {
             string tk = GetToken(false);
-            if (tk == null) return false;
-            for (int start = 0; start < recordIds.Count; start += 400)
-            {
-                var sb = new StringBuilder("{\"records\":[");
-                int end = Math.Min(start + 400, recordIds.Count);
-                for (int i = start; i < end; i++)
-                {
-                    if (i > start) sb.Append(',');
-                    sb.Append(Json.Encode(recordIds[i]));
-                }
-                sb.Append("]}");
-                int st;
-                string resp = HttpJson("https://open.feishu.cn/open-apis/bitable/v1/apps/" + appToken +
-                    "/tables/" + tableId + "/records/batch_delete", "POST", sb.ToString(), tk, out st);
-                if (!CodeOk(Json.Obj(Json.Parse(resp)))) { LastError = Describe(Json.Obj(Json.Parse(resp)), "删除日程"); return false; }
-            }
-            return true;
-        }
-
-        // 链接分享设为"组织内获得链接的人可编辑"（个人租户=仅自己，隐私等价私有）。
-        // 注意范围（审查 T18）：多成员租户中，拿到链接的租户成员拥有较宽编辑能力——
-        // 如需收紧，请在飞书表格里手动改为"仅本人/指定成员"。外部分享显式关闭。失败不阻断同步
-        public static bool LinkShareEnable(string appToken)
-        {
-            string tk = GetToken(false);
-            if (tk == null) return false;
+            if (tk == null) return null;
             int st;
-            string resp = HttpJson("https://open.feishu.cn/open-apis/drive/v1/permissions/" + appToken +
-                "/public?type=bitable&need_notification=false", "PATCH",
-                "{\"link_share_entity\":\"tenant_editable\",\"external_access\":false}", tk, out st);
-            return CodeOk(Json.Obj(Json.Parse(resp)));
+            string body = "{\"mobiles\":[" + Json.Encode((mobile ?? "").Trim()) + "]}";
+            string resp = HttpJson("https://open.feishu.cn/open-apis/contact/v3/users/batch_get_id?user_id_type=open_id",
+                "POST", body, tk, out st);
+            var d = Json.Obj(Json.Parse(resp));
+            if (!CodeOk(d)) { LastError = Describe(d, "查找用户"); return null; }
+            var data = Json.Obj(Json.Val(d, "data"));
+            List<object> userList = data != null ? Json.Arr(Json.Val(data, "user_list")) : null;
+            if (userList != null)
+                foreach (object o in userList)
+                {
+                    var u = Json.Obj(o);
+                    string uid = u != null ? Json.Str(u, "user_id") : null;
+                    if (!string.IsNullOrEmpty(uid)) return uid;
+                }
+            LastError = "手机号未匹配到当前租户的用户（个人版请填写注册飞书时使用的手机号）";
+            return null;
+        }
+
+        // C1：幂等键 = SHA256(日历+规范形行) hex（67 字符，满足飞书 32–128 要求）。
+        // 同一行重试/状态丢失重推得到同一键 → 服务端去重，不产生重复事件
+        public static string IdemKey(string calId, string line)
+        {
+            try
+            {
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] b = sha.ComputeHash(Encoding.UTF8.GetBytes((calId ?? "") + "|" + (line ?? "")));
+                    var sb = new StringBuilder(b.Length * 2 + 3);
+                    sb.Append("tk-");
+                    foreach (byte x in b) sb.Append(x.ToString("x2", CultureInfo.InvariantCulture));
+                    return sb.ToString();
+                }
+            }
+            catch { return "tk-" + Guid.NewGuid().ToString("N"); } // 兜底：随机键（仅失去重试幂等性）
         }
     }
 
     // F3/R3a：同步错误分类。持久化两份：文本（Settings.FeishuLastError）与分类名
     //（Settings.FeishuLastErrorKind，枚举名字符串）——界面判断"是否提供修复按钮"
     // 优先读持久化的分类名（ParseErrorKind 还原），文本分类（ClassifyError）只作兜底。
-    // None=无错误；FieldMissing 专指可选展示列「解析」缺失（可自愈，F1）；
-    // ColumnMissing 专指权威列「日程」缺失（绝不自动修复，R1c——下一阶段界面
-    // 不对它提供"修复"按钮）
+    // None=无错误；CalendarMissing=同步日历不存在/被删（界面给"重新连接并建日历"，
+    // 绝不静默重建）；BotMissing=应用未添加「机器人」能力（日历 API 应用身份必需，
+    // 界面只给"重试"，去后台加机器人后自愈）。v1.5 起旧 bitable 的
+    // TableMissing/FieldMissing/ColumnMissing 三类随表格方向一并移除
     internal enum FeishuErrorKind
     {
-        None, Network, Credential, Permission, TableMissing, FieldMissing, ColumnMissing, Other
+        None, Network, Credential, Permission, CalendarMissing, BotMissing, Other
     }
 
     // U1：飞书弹窗/设置页共用的界面状态。由 FeishuSync.DeriveState 从当前设置推导，
@@ -6112,11 +6321,516 @@ namespace ChinaClock
         public string Message;
     }
 
-    // 同步引擎：三方行集合合并 + 轮询。由 _bgTimer（15s）触发 MaybePoll 节流，
+    // ============================ 日历 ↔ 日程行映射 + 对账（纯函数层，C2） ============================
+
+    // 飞书日历事件与本地规范形日程行的双向映射，以及按值对账的规则表。
+    // 全部纯函数：无网络、无落盘、不读 Settings（时区/今天由调用方传入）——
+    // --selftest 全覆盖。设计决策（v1.5）：
+    //   · 同步身份 = 规范形日程行（AgendaStore.CanonicalLine，与旧表格方向同源）
+    //   · 农历条目不进日历（飞书日历无农历重复；本地照常显示与提醒）
+    //   · 倒数/提前N 经事件描述里的「[刻豆]」标记无损往返；一次性/跨天/每年天然可还原
+    //   · 事件映射状态（eventId→行）只是加速与删除意图的载体——值对账本身幂等，
+    //     状态丢失会退化为"重新采纳"，不产生重复事件
+    internal static class FeishuCalMap
+    {
+        // 事件描述里的刻豆标记（倒数/提前N 的无损往返标识；用户在飞书端只改标题不受影响）
+        public const string MarkTag = "[刻豆]";
+        public const string MarkCountdown = "倒数";
+        public const string MarkAdvance = "提前";
+
+        // C2（实现实测点）：飞书全天日程 end_time.date 的语义。false=含端（结束日
+        // 写当天本身，单日事件 start==end）；true=独占（写次日）。写入与回读共用
+        // 此开关，实测后如需翻转只改这一处
+        public const bool AllDayEndExclusive = false;
+
+        private static DateTime AllDayEndOut(DateTime lastDay)
+        {
+            return AllDayEndExclusive ? lastDay.AddDays(1) : lastDay;
+        }
+
+        private static DateTime AllDayEndIn(DateTime remoteEnd)
+        {
+            return AllDayEndExclusive ? remoteEnd.AddDays(-1) : remoteEnd;
+        }
+
+        // ---------- 事件 → 规范形行 ----------
+
+        // 解析事件对象（calendar/v4 events 列表项）→ 规范形日程行。返回值三种语义：
+        //   规范形行        → 正常参与对账
+        //   ""（空串）      → 不可管理（复杂重复规则无法用本地六种格式表达）：
+        //                     事件保留不动，仅占位进状态，永不导入也永不删除
+        //   null            → 当作不存在（cancelled / 无标题 / 时间不可解析），
+        //                     不导入也不跟踪
+        public static string EventToLine(Dictionary<string, object> ev, TimeZoneInfo zone)
+        {
+            if (Json.Str(ev, "status") == "cancelled") return null;
+            string title = (Json.Str(ev, "summary") ?? "").Trim();
+            if (title.Length == 0) return null;
+
+            var st = Json.Obj(Json.Val(ev, "start_time"));
+            if (st == null) return null;
+            var et = Json.Obj(Json.Val(ev, "end_time"));
+            string sDate = Json.Str(st, "date");
+            string eDate = et != null ? Json.Str(et, "date") : null;
+            DateTime day;
+            bool timed = false;
+            string time = null;
+            if (!string.IsNullOrEmpty(sDate))
+            {
+                if (!TryDate(sDate, out day)) return null;
+            }
+            else
+            {
+                // timestamp 官方口径是秒级字符串（"1602504000"）；兼容数字字面量
+                double ts = -1;
+                object tv = Json.Val(st, "timestamp");
+                if (tv is string)
+                {
+                    if (!double.TryParse((string)tv, NumberStyles.Float, CultureInfo.InvariantCulture, out ts)) ts = -1;
+                }
+                else ts = Json.Num(st, "timestamp", -1);
+                if (ts <= 0) return null;
+                DateTime utc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(ts);
+                DateTime local;
+                try { local = TimeZoneInfo.ConvertTimeFromUtc(utc, zone); }
+                catch { return null; }
+                day = local.Date;
+                timed = true;
+                time = local.ToString("HH:mm", CultureInfo.InvariantCulture);
+            }
+
+            // 标记解析：仅认「[刻豆]」开头描述里的 倒数 / 提前N；用户清空描述时
+            // 由对账层的标记丢失保护兜底（不降级、不震荡）
+            string desc = Json.Str(ev, "description") ?? "";
+            bool marked = desc.IndexOf(MarkTag, StringComparison.Ordinal) >= 0;
+            bool cd = marked && desc.IndexOf(MarkCountdown, StringComparison.Ordinal) >= 0;
+            int adv = 0;
+            if (marked)
+            {
+                int ai = desc.IndexOf(MarkAdvance, StringComparison.Ordinal);
+                if (ai >= 0)
+                    for (int k = ai + MarkAdvance.Length; k < desc.Length && k <= ai + MarkAdvance.Length + 1; k++)
+                    {
+                        if (desc[k] < '0' || desc[k] > '9') break;
+                        adv = adv * 10 + (desc[k] - '0');
+                    }
+            }
+
+            // 重复规则：仅识别最简单的公历每年（FREQ=YEARLY[;INTERVAL=1]，无 COUNT/
+            // UNTIL/BY* 附加部件）；其余规则（每周/每工作日/自定义…）本地无表达 → 不可管理
+            string rec = (Json.Str(ev, "recurrence") ?? "").Trim();
+            bool yearly = false;
+            if (rec.Length > 0)
+            {
+                string rl = rec.ToUpperInvariant();
+                yearly = rl.Contains("FREQ=YEARLY") && rl.IndexOf("COUNT", StringComparison.Ordinal) < 0
+                    && rl.IndexOf("UNTIL", StringComparison.Ordinal) < 0
+                    && rl.IndexOf("BYDAY", StringComparison.Ordinal) < 0
+                    && rl.IndexOf("BYMONTHDAY", StringComparison.Ordinal) < 0
+                    && rl.IndexOf("BYSETPOS", StringComparison.Ordinal) < 0
+                    && rl.IndexOf("BYWEEKNO", StringComparison.Ordinal) < 0
+                    && rl.IndexOf("BYYEARDAY", StringComparison.Ordinal) < 0
+                    && ParseInterval(rl) <= 1;
+                if (!yearly) return "";
+            }
+
+            // 跨天：全天且结束日（按写入侧同一含端语义换算）晚于开始日
+            DateTime end = DateTime.MinValue;
+            if (!timed && !string.IsNullOrEmpty(eDate))
+            {
+                DateTime e2;
+                if (TryDate(eDate, out e2)) end = AllDayEndIn(e2.Date);
+            }
+            bool multi = !timed && end > day;
+
+            // 组装 AgendaItem 并走 BuildLine → 与本地规范形完全同源（同一份解析/生成代码）
+            AgendaItem it = new AgendaItem();
+            it.Text = title;
+            if (timed) it.Time = time;
+            if (cd) { it.Countdown = true; it.Date = day; }
+            else if (yearly)
+            {
+                it.SolarMonth = day.Month; it.SolarDay = day.Day;
+                it.Date = day; // 发生日（运行时口径；BuildLine 的每年前缀只取月日）
+            }
+            else
+            {
+                it.Date = day;
+                if (multi) it.EndDate = end;
+            }
+            if (adv > 0) it.AdvanceDays = adv;
+            return AgendaStore.BuildLine(it);
+        }
+
+        // ---------- 规范形行 → 事件请求体 ----------
+
+        // 规范形行 → 创建/更新日程的请求体 JSON（整段 body，调用方直接 POST/PATCH）。
+        // 返回 null：农历条目（决策：跳过不同步）或解析失败——绝不往日历写垃圾。
+        // today（主时区的今天）供每年条目锚定"下一次发生日"（RRULE 需要具体开始日期）
+        public static string LineToEventBody(string canonicalLine, TimeZoneInfo zone, DateTime today)
+        {
+            AgendaItem it = AgendaStore.ParseLine(canonicalLine);
+            if (it == null) return null;
+            if (it.LunarMonth > 0) return null;
+
+            DateTime startDay = it.Date;
+            if (it.SolarMonth > 0)
+            {
+                startDay = NextOccurrence(it.SolarMonth, it.SolarDay, today);
+                if (startDay == DateTime.MinValue) return null;
+            }
+
+            var sb = new StringBuilder();
+            sb.Append("{\"summary\":").Append(Json.Encode(it.Text));
+            string desc = DescribeMarker(it);
+            if (desc.Length > 0) sb.Append(",\"description\":").Append(Json.Encode(desc));
+            sb.Append(",\"need_notification\":false");
+
+            // 时间：带时间（HH:mm）→ 秒级时间戳 + 主时区 IANA（本地无时长概念，
+            // 默认 1 小时——回读只取开始时间，时长丢弃）；全天 → date（RFC3339）
+            if (it.Time != null)
+            {
+                int hh, mm;
+                if (!TryHm(it.Time, out hh, out mm)) return null;
+                string iana = FeishuApi.IanaTz(zone.Id);
+                long startTs = ToUnix(startDay.AddHours(hh).AddMinutes(mm), zone);
+                sb.Append(",\"start_time\":{\"timestamp\":\"").Append(startTs)
+                  .Append("\",\"timezone\":\"").Append(iana).Append("\"}");
+                sb.Append(",\"end_time\":{\"timestamp\":\"").Append(startTs + 3600)
+                  .Append("\",\"timezone\":\"").Append(iana).Append("\"}");
+            }
+            else
+            {
+                DateTime lastDay = it.EndDate > it.Date ? it.EndDate : startDay;
+                sb.Append(",\"start_time\":{\"date\":\"").Append(AgendaStore.ItDate(startDay)).Append("\"}");
+                sb.Append(",\"end_time\":{\"date\":\"").Append(AgendaStore.ItDate(AllDayEndOut(lastDay))).Append("\"}");
+            }
+
+            // 公历每年 → FREQ=YEARLY（按开始日期的月日每年重复；农历行上面已拦截）
+            if (it.SolarMonth > 0) sb.Append(",\"recurrence\":\"FREQ=YEARLY\"");
+            sb.Append("}");
+            return sb.ToString();
+        }
+
+        // 事件描述标记：倒数/提前N 需要无损往返；一次性/跨天/每年天然可还原，
+        // 不写标记（用户在飞书端看到的描述保持干净）
+        public static string DescribeMarker(AgendaItem it)
+        {
+            if (it == null || (!it.Countdown && it.AdvanceDays <= 0)) return "";
+            var sb = new StringBuilder(MarkTag);
+            if (it.Countdown) sb.Append(MarkCountdown);
+            if (it.AdvanceDays > 0) sb.Append(MarkAdvance).Append(it.AdvanceDays.ToString(CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        // 每年条目的下一次发生日（≥today；02-29 平年自动跳到下一个闰年，最多隔 8 年）
+        public static DateTime NextOccurrence(int month, int day, DateTime today)
+        {
+            for (int y = 0; y <= 8; y++)
+            {
+                try
+                {
+                    DateTime d = new DateTime(today.Year + y, month, day);
+                    if (d.Date >= today.Date) return d;
+                }
+                catch { } // 02-29 平年：DateTime 构造抛出 → 试下一年
+            }
+            return DateTime.MinValue;
+        }
+
+        // ---------- 对账（规则表，纯函数）----------
+
+        // 一条远端事件的对账输入
+        internal struct RemoteEvent
+        {
+            public string Id;   // event_id
+            public string Line; // EventToLine 结果：规范形行 / ""=不可管理
+        }
+
+        // 对账计划。执行顺序（引擎职责）：CreateLines 远端新建（幂等键）→
+        // Patch 远端更新 → DeleteIds 远端删除；本地一次 ReplaceAll 提交
+        // （local − RemoveLocal + AddLocal）；状态以 NewState+新建所得 id 落盘
+        internal sealed class CalPlan
+        {
+            public readonly List<string> CreateLines = new List<string>(); // 远端新建（本地新增行）
+            public readonly List<string> PatchIds = new List<string>();    // 远端更新（③ 同标题判编辑）
+            public readonly List<string> PatchLines = new List<string>();  //   与 PatchIds 平行
+            public readonly List<string> DeleteIds = new List<string>();   // 远端删除（⑤传播/⑨去重）
+            public readonly List<string> RemoveLocal = new List<string>(); // 本地移除（远端已删/已改）
+            public readonly List<string> AddLocal = new List<string>();    // 本地新增（远端导入/回传）
+            public readonly Dictionary<string, string> NewState = new Dictionary<string, string>(); // eventId → 行（""=不可管理）
+            public bool GuardTripped;   // ⑩ 误删守卫：拒绝执行本轮
+            public int Imported;        // ⑦ 远端导入条数（状态文本）
+            public int Uploaded;        // ⑧ 新建上传条数
+            public int DeletedCount { get { return DeleteIds.Count; } }
+        }
+
+        // 对账规则表（v1.5 决策，与旧表格方向「宁多勿丢」哲学一致）：
+        //   ① 两端未改 → 同步（状态保持）
+        //   ② 远端改+本地未改 → 本地采纳
+        //   ③ 本地"编辑"（同标题候选唯一）+远端未改 → 远端 PATCH（保住事件身份）
+        //   ④ 双改 → 两版都保留（远端版导入本地；本地版经⑧新建为独立事件）
+        //   ⑤ 单端删+对端未改 → 删除传播
+        //   ⑥ 单端删+对端改 → 编辑胜过删除（改的一侧传播）
+        //   ⑦ 远端新事件 → 导入本地；行已在本地则仅采纳（重装/重连自愈）
+        //   ⑧ 本地新行 → 远端新建（农历/不可表达行除外）
+        //   ⑨ 远端同值重复事件 → 留 id 最小者，删余
+        //   ⑩ 误删守卫：待删事件 > max(5, 远端一半) 且状态非空 → 拒绝本轮
+        public static CalPlan Reconcile(List<string> local, List<RemoteEvent> remote,
+            Dictionary<string, string> state)
+        {
+            var plan = new CalPlan();
+            var localSet = new HashSet<string>(local ?? new List<string>());
+            var known = new HashSet<string>(localSet); // localSet ∪ AddLocal（防重复导入/新建）
+
+            // 状态值集合（非空=被管理的行；""=不可管理占位）
+            var stateVals = new HashSet<string>();
+            int managedCount = 0;
+            if (state != null)
+                foreach (KeyValuePair<string, string> kv in state)
+                {
+                    if (kv.Value.Length > 0) { stateVals.Add(kv.Value); managedCount++; }
+                }
+
+            // 远端索引
+            var remoteById = new Dictionary<string, string>();
+            var remoteIdsByLine = new Dictionary<string, List<string>>();
+            if (remote != null)
+                foreach (RemoteEvent r in remote)
+                {
+                    remoteById[r.Id] = r.Line;
+                    if (r.Line.Length > 0)
+                    {
+                        List<string> l;
+                        if (!remoteIdsByLine.TryGetValue(r.Line, out l)) { l = new List<string>(); remoteIdsByLine[r.Line] = l; }
+                        l.Add(r.Id);
+                    }
+                }
+
+            // 本地新增候选 = L − 状态值（农历行永不进日历：决策，剔除；⑦③⑧ 逐步消费）
+            var addedLocal = new HashSet<string>(localSet);
+            addedLocal.ExceptWith(stateVals);
+            addedLocal.RemoveWhere(IsLunarLine);
+
+            // ---- 第一遍：按状态走查（①–⑥）----
+            if (state != null)
+                foreach (KeyValuePair<string, string> kv in state)
+                {
+                    string id = kv.Key, sv = kv.Value;
+                    string rv;
+                    bool remoteExists = remoteById.TryGetValue(id, out rv);
+                    if (!remoteExists)
+                    {
+                        // 远端事件没了（用户在手机上删除）
+                        if (sv.Length == 0) continue; // 不可管理占位：随手丢弃
+                        if (localSet.Contains(sv))
+                        {
+                            plan.RemoveLocal.Add(sv);        // ⑤ 本地未改 → 删除传播
+                        }
+                        // 本地已删/已编辑（sv ∉ L）：编辑胜过删除——编辑版经⑧新建；
+                        // 纯删除则两端一致。两种情况状态都不再保留该 id
+                        continue;
+                    }
+                    if (sv.Length == 0)
+                    {
+                        // 不可管理事件仍在：状态保持；用户改成了可表达的形式 → 按新事件导入
+                        if (rv.Length > 0 && known.Add(rv)) plan.AddLocal.Add(rv);
+                        plan.NewState[id] = rv;
+                        continue;
+                    }
+                    if (rv.Length == 0)
+                    {
+                        // 被管理的行被改成了复杂重复规则：接受远端变更——本地旧行移除，
+                        // 事件保留为不可管理（不删用户在手机上建的重复规则）
+                        if (localSet.Contains(sv)) plan.RemoveLocal.Add(sv);
+                        plan.NewState[id] = "";
+                        continue;
+                    }
+                    if (rv == sv)
+                    {
+                        if (localSet.Contains(sv))
+                        {
+                            plan.NewState[id] = sv; // ① 同步
+                        }
+                        else
+                        {
+                            // ③/⑤ 本地删除或编辑（sv ∉ L）：同标题候选唯一 → 判编辑 PATCH，
+                            // 否则判删除传播
+                            string c = FindEditCandidate(addedLocal, sv);
+                            if (c != null)
+                            {
+                                plan.PatchIds.Add(id);
+                                plan.PatchLines.Add(c);
+                                plan.NewState[id] = c;
+                                addedLocal.Remove(c);
+                            }
+                            else
+                            {
+                                plan.DeleteIds.Add(id); // ⑤ 本地已删 → 删除传播
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // 标记丢失保护：远端把倒数/提前N 事件的描述清空（飞书端编辑会带出
+                        // 描述），反推行只剩日期+标题 → 视为未改，保留本地富格式，防降级震荡
+                        if (localSet.Contains(sv) && rv == WithoutMarker(sv))
+                        {
+                            plan.NewState[id] = sv; // 当作 ① 同步
+                            continue;
+                        }
+                        // ②/④/⑥ 远端已改
+                        plan.NewState[id] = rv;
+                        if (localSet.Contains(sv))
+                        {
+                            plan.RemoveLocal.Add(sv); // ② 本地未改 → 采纳远端版
+                            if (known.Add(rv)) plan.AddLocal.Add(rv);
+                        }
+                        else
+                        {
+                            // ④/⑥ 本地也改了（或已删）→ 两版都保留/编辑胜过删除：
+                            // 远端版导入本地；本地版（若有）经⑧新建为独立事件
+                            if (known.Add(rv)) plan.AddLocal.Add(rv);
+                        }
+                    }
+                }
+
+            // ---- 第二遍：不在状态里的远端事件（⑦ 新事件 / 采纳）----
+            if (remote != null)
+                foreach (RemoteEvent r in remote)
+                {
+                    if (plan.NewState.ContainsKey(r.Id)) continue; // 第一遍已定
+                    if (r.Line.Length == 0) { plan.NewState[r.Id] = ""; continue; } // 不可管理：占位
+                    plan.NewState[r.Id] = r.Line;
+                    if (known.Add(r.Line))
+                    {
+                        plan.AddLocal.Add(r.Line);
+                        plan.Imported++;
+                    }
+                    // 行已在本地（重装/重连）：仅采纳进状态，不导入不新建
+                }
+
+            // ---- 第三遍：剩余本地新增（⑧ 新建上传）----
+            foreach (string c in addedLocal)
+            {
+                plan.CreateLines.Add(c);
+                plan.Uploaded++;
+            }
+
+            // ---- ⑨ 同值重复事件：留 id 最小者（稳定），删余 ----
+            foreach (KeyValuePair<string, List<string>> kv in remoteIdsByLine)
+            {
+                List<string> ids = kv.Value;
+                if (ids.Count <= 1) continue;
+                ids.Sort(StringComparer.Ordinal);
+                for (int i = 1; i < ids.Count; i++)
+                    if (!plan.DeleteIds.Contains(ids[i])) plan.DeleteIds.Add(ids[i]);
+            }
+
+            // 待删 id 从状态里移除（⑤传播/⑨去重的出口）
+            foreach (string did in plan.DeleteIds) plan.NewState.Remove(did);
+
+            // ---- ⑩ 误删守卫（疑似列表截断信号；引擎据此触发一次远端复核，见 SyncOnce）----
+            // 状态非空且本轮删除动作（远端删事件 + 本地删行）超过 max(5, 远端一半)，
+            // 或远端一个事件都没有却要删本地行 → 高度疑似事件列表被截断/日历被清空。
+            // 注意：手机端批量清理日程也会命中同一信号（值信号无法区分两者），
+            // 因此这里只是"待确认"，引擎复核两次读取一致后照常放行——绝不永久卡死正常使用
+            int remoteCount = remote == null ? 0 : remote.Count;
+            plan.GuardTripped = managedCount > 0
+                && (plan.DeleteIds.Count + plan.RemoveLocal.Count > Math.Max(5, remoteCount / 2)
+                    || (remoteCount == 0 && plan.RemoveLocal.Count > 0));
+            return plan;
+        }
+
+        // 标记丢失保护配套（纯函数）：去掉倒数/提前N 前缀后的规范形——远端描述被清空时
+        // 反推行恰等于它，即"只是标记丢了"
+        internal static string WithoutMarker(string canonicalLine)
+        {
+            AgendaItem it = AgendaStore.ParseLine(canonicalLine);
+            if (it == null) return canonicalLine;
+            if (!it.Countdown && it.AdvanceDays <= 0) return canonicalLine;
+            AgendaItem c = new AgendaItem();
+            c.Date = it.Date; c.EndDate = it.EndDate;
+            c.SolarMonth = it.SolarMonth; c.SolarDay = it.SolarDay;
+            c.LunarMonth = it.LunarMonth; c.LunarDay = it.LunarDay;
+            c.Text = it.Text; c.Time = it.Time;
+            return AgendaStore.BuildLine(c);
+        }
+
+        // ③ 编辑判定（保守启发式）：新增候选里找"同标题"的行——改日期/时间而标题不变
+        // 是最常见编辑，判为编辑（PATCH 保住事件身份）；标题也变了 → 删除+新建（数据
+        // 不丢，只多一次事件重建）。候选唯一才判编辑，多个同标题候选不猜
+        internal static string FindEditCandidate(HashSet<string> addedLocal, string oldLine)
+        {
+            AgendaItem oldIt = AgendaStore.ParseLine(oldLine);
+            if (oldIt == null) return null;
+            string found = null;
+            foreach (string c in addedLocal)
+            {
+                if (IsLunarLine(c)) continue;
+                AgendaItem it = AgendaStore.ParseLine(c);
+                if (it == null || it.Text != oldIt.Text) continue;
+                if (found != null) return null; // 多候选不猜
+                found = c;
+            }
+            return found;
+        }
+
+        // 农历行判定（永不进日历的行）
+        internal static bool IsLunarLine(string line)
+        {
+            AgendaItem it = AgendaStore.ParseLine(line);
+            return it != null && it.LunarMonth > 0;
+        }
+
+        // ---------- 小工具（纯函数）----------
+
+        private static bool TryDate(string s, out DateTime d)
+        {
+            return DateTime.TryParseExact(s, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d);
+        }
+
+        private static bool TryHm(string s, out int hh, out int mm)
+        {
+            hh = 0; mm = 0;
+            int i = (s ?? "").IndexOf(':');
+            if (i <= 0) return false;
+            return int.TryParse(s.Substring(0, i), NumberStyles.Integer, CultureInfo.InvariantCulture, out hh)
+                && int.TryParse(s.Substring(i + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out mm)
+                && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+        }
+
+        // 本地墙上时间 → 秒级 Unix 时间戳（按指定时区；DST 由 TimeZoneInfo 处理）
+        public static long ToUnix(DateTime localDt, TimeZoneInfo zone)
+        {
+            DateTime utc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localDt, DateTimeKind.Unspecified), zone);
+            return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        }
+
+        // RRULE 里的 INTERVAL=（缺省 1；解析不出按 1）
+        private static int ParseInterval(string rruleUpper)
+        {
+            const string key = "INTERVAL=";
+            int i = rruleUpper.IndexOf(key, StringComparison.Ordinal);
+            if (i < 0) return 1;
+            int v = 0; bool any = false;
+            for (int k = i + key.Length; k < rruleUpper.Length; k++)
+            {
+                if (rruleUpper[k] < '0' || rruleUpper[k] > '9') break;
+                v = v * 10 + (rruleUpper[k] - '0'); any = true;
+            }
+            return any ? v : 1;
+        }
+    }
+
+    // 同步引擎：日历事件值对账 + 轮询。由 _bgTimer（15s）触发 MaybePoll 节流，
     // 实际网络操作在 ThreadPool；完成后切回 UI 线程刷新日程/弹气泡
     internal static class FeishuSync
     {
-        public static readonly string StatePath = Path.Combine(AgendaStore.DataDir, "feishu-sync-state.txt");
+        // C3：事件映射状态（eventId → 规范形行；""=不可管理占位）。值对账天然幂等：
+        // 状态丢失只退化为"重新采纳"（⑦），不会产生重复事件或误删——因此不需要
+        // 旧表格方向的三方合并快照与 pending 机制
+        public static readonly string CalStatePath = Path.Combine(AgendaStore.DataDir, "feishu-calendar-state.txt");
 
         private static DateTime _lastPoll = DateTime.MinValue;
         private static bool _busy;
@@ -6139,7 +6853,7 @@ namespace ChinaClock
         {
             if (!Settings.FeishuEnabled) return;
             if (Settings.FeishuAppId.Length == 0 || Settings.FeishuSecretEnc.Length == 0) return;
-            if (Settings.FeishuTableApp.Length == 0 || Settings.FeishuTableId.Length == 0) return;
+            if (Settings.FeishuCalId.Length == 0) return;
             if (_busy) return;
             int intervalMin = Settings.FeishuPollMinutes;
             if (intervalMin < 1) intervalMin = 2;
@@ -6245,98 +6959,45 @@ namespace ChinaClock
         {
             changed = false;
             fatal = false;
-            if (Settings.FeishuTableApp.Length == 0 || Settings.FeishuTableId.Length == 0)
+            if (Settings.FeishuCalId.Length == 0)
             {
                 // F2：配置缺失也是 fatal，落持久化错误状态（分类显式 Other——此时没有
                 // 任何网络调用，LastStatus 是残留值，文本自动推断不可靠）
-                return SetFatal(out fatal, "尚未连接飞书表格，请先在 设置 → 飞书同步 中完成连接", FeishuErrorKind.Other);
+                return SetFatal(out fatal, "尚未连接飞书日历，请先在 设置 → 飞书同步 中完成连接", FeishuErrorKind.Other);
             }
             string token = FeishuApi.GetToken(false);
             if (token == null) return SetFatal(out fatal, FeishuApi.LastError);
 
-            List<string> ids = new List<string>();
-            List<string> remote = new List<string>();
-            if (!FeishuApi.RecordsLoad(Settings.FeishuTableApp, Settings.FeishuTableId, remote, ids))
+            TimeZoneInfo zone = MainClock.Zone;
+            DateTime today = MainClock.Now.Date;
+
+            // 1) 拉远端全量事件（固定大窗口 + 分页，规避"无窗口不分页截断"被误判为删除）
+            var rIds = new List<string>();
+            var rEvs = new List<Dictionary<string, object>>();
+            if (!FeishuApi.EventsList(Settings.FeishuCalId, rIds, rEvs))
             {
-                // R2：先按原始错误（未装饰的 LastError + HTTP 状态/业务码）分类，仅
-                // TableMissing 才追加"表格可能被删除"提示——超时/权限等失败保持原文，
-                // 避免被装饰文案带偏成"表格已被删除"诱导重建重复表
+                // R2 同款策略：先按原始错误（未装饰的 LastError + HTTP 状态/业务码）分类，
+                // 仅 CalendarMissing 才追加"日历可能被删除"提示——超时/权限等失败保持原文
                 FeishuErrorKind loadKind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
                 return SetFatal(out fatal, DecorateLoadError(FeishuApi.LastError, loadKind), loadKind);
             }
 
-            // F5/R1b：「日程」列护栏 v2。RecordsLoad 只读「日程」字段——列被改名/重建时
-            // 所有记录读出空串，会被当"空日程列记录"清理、remoteCanon 视为空集。清空
-            // 只在「远端 ≥1 条且全空 && 共同基线非空」时发生：基线为空时
-            // Merge(∅, local, ∅)=local，本地不会被清空，放行
-            // 基线在 pending 恢复之前取（保持检查位置
-            // 在一切写入之前）；命中护栏 → 拒绝同步、零写入。列是否存在仅 best-effort
-            // 确认、只为选提示文案；Kind 一律 ColumnMissing（界面不提供"修复"按钮，
-            // 否则修复入口自动建空列会绕过本护栏——见 ProbeTableAndEnsureColumns）
-            bool baselineNonEmpty;
+            // 2) 反推规范形行（cancelled/无标题 → 当作不存在；复杂重复 → 空串占位）
+            var remote = new List<FeishuCalMap.RemoteEvent>();
+            for (int i = 0; i < rIds.Count; i++)
             {
-                List<string> baseline = PendingExists() ? LoadPending() : LoadSnapshot();
-                baselineNonEmpty = baseline.Count > 0;
-            }
-            if (ShouldGuardEmptyRemote(RemoteAllEmpty(remote), baselineNonEmpty))
-            {
-                bool agendaExists = FeishuApi.FieldExists(Settings.FeishuTableApp, Settings.FeishuTableId, FeishuApi.FieldAgenda);
-                string guardMsg;
-                if (!agendaExists && FeishuApi.LastError.Length > 0)
-                    guardMsg = EmptyRemoteHint(remote.Count) + "（无法确认列是否存在：" + FeishuApi.LastError + "）";
-                else if (!agendaExists)
-                    guardMsg = "同步表格缺少「日程」列（可能被改名），已停止同步以防误删；请在飞书表格中恢复列名，或断开后重新连接";
-                else
-                    guardMsg = EmptyRemoteHint(remote.Count);
-                return SetFatal(out fatal, guardMsg, FeishuErrorKind.ColumnMissing);
+                string line = FeishuCalMap.EventToLine(rEvs[i], zone);
+                if (line == null) continue;
+                remote.Add(new FeishuCalMap.RemoteEvent { Id = rIds[i], Line = line });
             }
 
-            // 恢复未完成的提交（审查 S03）：上轮快照写失败时 pending 文件里存着
-            // "已应用但未落快照"的状态。先把它补写成快照——共同基线回到那一刻，
-            // 否则下一轮会拿旧快照把远端已删的条目当本地新增重新上传（删除复活）。
-            // 补写失败 → 本轮直接中止，不做任何差异推导。
-            if (PendingExists())
-            {
-                List<string> pending = LoadPending();
-                if (!SaveSnapshot(pending, Settings.FeishuTableApp))
-                {
-                    return SetFatal(out fatal, "同步状态未恢复（快照不可写），本轮已跳过以避免误删误传；请关闭占用该文件的程序后重试。", FeishuErrorKind.Other);
-                }
-                ClearPending();
-            }
+            // 3) 映射状态（日历对不上 → 作废重来，进入 ⑦ 采纳模式，防误删）
+            Dictionary<string, string> state = LoadCalState(Settings.FeishuCalId);
 
-            // 身份统一按规范形（审查 R03 路径A）：远端手机端可能写 yearly 5-20|x，
-            // 本地落盘规范化为 每年 05-20|x——按原文比较会把规范化后的本地行当
-            // "新增"，远端一删就复活。三方（本地/远端/快照）一律 CanonicalLine 后再合并
-            var remoteCanon = new List<string>();
-            var canonToIds = new Dictionary<string, List<string>>();
-            var unparsedIds = new List<string>();          // 远端无法解析的行（审查 S04）
-            var unparsedLines = new List<string>();        // 远端无法解析的原文（保留待修复）
-            for (int i = 0; i < remote.Count && i < ids.Count; i++)
-            {
-                string raw = remote[i] != null ? remote[i].Trim() : "";
-                if (raw.Length == 0) { if (ids[i].Length > 0) _emptyFieldIds.Add(ids[i]); continue; } // 空日程列的记录视为待清理
-                string c = AgendaStore.CanonicalLine(raw);
-                if (AgendaStore.ParseLine(raw) == null)
-                {
-                    // 无法解析的远端行（手机端半输入/非法日期）：既不参与合并、也不参与
-                    // 删除推导——否则本地解析丢弃它后，下一轮会当成"本地删除"把远端记录删掉
-                    if (ids[i].Length > 0) unparsedIds.Add(ids[i]);
-                    unparsedLines.Add(raw);
-                    continue;
-                }
-                List<string> idList;
-                if (!canonToIds.TryGetValue(c, out idList)) { idList = new List<string>(); canonToIds[c] = idList; remoteCanon.Add(c); }
-                if (ids[i].Length > 0) idList.Add(ids[i]);
-            }
-            List<string> prev = AgendaStore.CanonicalLines(LoadSnapshot()); // 旧快照含原文别名时迁移到规范形
-
-            // 本地提交事务（审查 S02）：远端请求在锁外，但"读本地 → 合并 → 落盘"必须在
-            // 同一临界区内完成——期间 MCP 写入的条目会被这轮读到的最新本地包含，不会被
-            // 上一轮读到的旧快照覆盖。临界区只含本地文件操作，不含网络请求。
-            List<string> local, merged;
-            List<string> addedRemote;
-            bool localChanged;
+            // 4) 本地提交事务（审查 S02 同款）：远端请求在锁外，"读本地 → 对账 → 落盘"
+            // 在同一临界区内完成。临界区只含本地文件操作与纯函数，不含网络请求
+            FeishuCalMap.CalPlan plan;
+            int localTotal;
             {
                 bool acquired;
                 using (IDisposable lk = AgendaStore.TryAcquireFileLock(out acquired))
@@ -6350,24 +7011,49 @@ namespace ChinaClock
                     {
                         return SetFatal(out fatal, "读取本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误"), FeishuErrorKind.Other);
                     }
-                    local = AgendaStore.CanonicalLines(localRaw);
-                    merged = Merge(prev, local, remoteCanon);
-                    // 远端未解析行保留为待修复条目写回本地（用户可见、可手工改），
-                    // 但不进合并集合
-                    if (unparsedLines.Count > 0)
+                    List<string> local = AgendaStore.CanonicalLines(localRaw);
+                    plan = FeishuCalMap.Reconcile(local, remote, state);
+                    if (plan.GuardTripped)
                     {
-                        var mergedAll = new List<string>(merged);
-                        foreach (string u in unparsedLines) mergedAll.Add(u);
-                        merged = mergedAll;
+                        // ⑩ 误删守卫：疑似事件列表被截断/日历被清空 → 复核一次远端读取。
+                        // 两次一致 = 真删除（用户在手机上清理了日程），放行执行；不一致 =
+                        // 列表异常，本轮拒绝。手机端批量清理只会多花一次读取，不会被卡死
+                        var cIds = new List<string>();
+                        var cEvs = new List<Dictionary<string, object>>();
+                        if (!FeishuApi.EventsList(Settings.FeishuCalId, cIds, cEvs))
+                        {
+                            FeishuErrorKind ck = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
+                            return SetFatal(out fatal, "远端读取复核失败：" + FeishuApi.LastError, ck);
+                        }
+                        var second = new Dictionary<string, string>();
+                        for (int ci = 0; ci < cIds.Count; ci++)
+                        {
+                            string cl = FeishuCalMap.EventToLine(cEvs[ci], zone);
+                            if (cl == null) continue;
+                            second[cIds[ci]] = cl;
+                        }
+                        var first = new Dictionary<string, string>();
+                        foreach (FeishuCalMap.RemoteEvent rr in remote) first[rr.Id] = rr.Line;
+                        bool sameFetch = first.Count == second.Count;
+                        if (sameFetch)
+                            foreach (KeyValuePair<string, string> kv in first)
+                            {
+                                string sv2;
+                                if (!second.TryGetValue(kv.Key, out sv2) || sv2 != kv.Value) { sameFetch = false; break; }
+                            }
+                        if (!sameFetch)
+                            return SetFatal(out fatal, "两次读取日历结果不一致（疑似事件列表被截断或日历正在被修改），已拒绝本轮同步以防误删；稍后会自动重试。如确要清空日历，请在设置中断开后重新连接", FeishuErrorKind.Other);
+                        // 复核一致：按真实删除放行
                     }
-
-                    addedRemote = new List<string>();
-                    var lset = new HashSet<string>(local);
-                    foreach (string s in merged) if (!lset.Contains(s) && !unparsedLines.Contains(s)) addedRemote.Add(s);
-                    localChanged = !SameSet(local, merged);
-                    if (localChanged)
+                    localTotal = local.Count;
+                    if (plan.RemoveLocal.Count > 0 || plan.AddLocal.Count > 0)
                     {
-                        if (!AgendaStore.ReplaceAll(merged))
+                        var removed = new HashSet<string>(plan.RemoveLocal);
+                        var final = new List<string>();
+                        var seenFinal = new HashSet<string>();
+                        foreach (string s in local) if (!removed.Contains(s) && seenFinal.Add(s)) final.Add(s);
+                        foreach (string s in plan.AddLocal) if (seenFinal.Add(s)) final.Add(s);
+                        if (!AgendaStore.ReplaceAll(final))
                         {
                             return SetFatal(out fatal, "写入本地日程失败，本轮同步已跳过：" + (AgendaStore.LoadError ?? "IO 错误"), FeishuErrorKind.Other);
                         }
@@ -6376,72 +7062,54 @@ namespace ChinaClock
                 }
             }
 
-            // 远端更新（本地来的变更）：canonical 形式对位 record_id（别名行也能对上）
-            List<string> toAdd = new List<string>();
-            var rset = new HashSet<string>(remoteCanon);
-            foreach (string s in merged) if (!rset.Contains(s) && !unparsedLines.Contains(s)) toAdd.Add(s);
-            List<string> toDel = new List<string>();
-            var mset = new HashSet<string>(merged);
-            foreach (KeyValuePair<string, List<string>> kv in canonToIds)
-                if (!mset.Contains(kv.Key))
-                    foreach (string rid in kv.Value) toDel.Add(rid);
-            foreach (string rid in _emptyFieldIds) toDel.Add(rid); // 空日程列记录清理
-            _emptyFieldIds = new List<string>();
-            // 远端无法解析的行不删除（审查 S04）：它可能是用户正在编辑的半成品
-            if (toAdd.Count > 0 && !FeishuApi.RecordsCreate(Settings.FeishuTableApp, Settings.FeishuTableId, toAdd))
+            // 5) 远端操作：新建（幂等键防重）→ 更新 → 删除。任何失败 → fatal（映射状态
+            // 不落，下轮以实际远端重新对账收敛；幂等键保证重试不产生重复事件）
+            foreach (string line in plan.CreateLines)
             {
-                // F1：上传自愈。真实事故：表里缺展示列「解析」时 batch_create 因
-                // FieldNameNotFound [1254045] 整批失败，且 Connect 是唯一调用 FieldEnsure
-                // 的地方 → 没有任何自愈路径，用户同步坏了近 4 天。此处仅当分类为字段缺失
-                // 时补一次「解析」列并重试一次（只自愈可选展示列；「日程」列缺失走 F5
-                // 护栏，绝不自动创建）。仍失败 → fatal，按原文落错误状态
-                if (!ShouldSelfHealField(FeishuApi.LastError, FeishuApi.LastBizCode)
-                    || !FeishuApi.FieldEnsure(Settings.FeishuTableApp, Settings.FeishuTableId, FeishuApi.FieldParse)
-                    || !FeishuApi.RecordsCreate(Settings.FeishuTableApp, Settings.FeishuTableId, toAdd))
-                {
+                string body = FeishuCalMap.LineToEventBody(line, zone, today);
+                if (body == null) continue; // 农历/不可表达行对账层已剔除，防御性跳过
+                string newId = FeishuApi.EventCreate(Settings.FeishuCalId, body, FeishuApi.IdemKey(Settings.FeishuCalId, line));
+                if (newId == null) return SetFatal(out fatal, FeishuApi.LastError);
+                plan.NewState[newId] = line;
+                changed = true;
+            }
+            for (int i = 0; i < plan.PatchIds.Count; i++)
+            {
+                string body = FeishuCalMap.LineToEventBody(plan.PatchLines[i], zone, today);
+                if (body == null) continue;
+                if (!FeishuApi.EventPatch(Settings.FeishuCalId, plan.PatchIds[i], body))
                     return SetFatal(out fatal, FeishuApi.LastError);
-                }
+                changed = true;
             }
-            if (toDel.Count > 0 && !FeishuApi.RecordsDelete(Settings.FeishuTableApp, Settings.FeishuTableId, toDel))
+            foreach (string did in plan.DeleteIds)
             {
-                return SetFatal(out fatal, FeishuApi.LastError);
-            }
-            if (toAdd.Count > 0 || toDel.Count > 0)
-            {
-                // 校验远端确实收敛到 merged（按规范形集合），否则保留旧快照下次重试
-                List<string> vLines = new List<string>(), vIds = new List<string>();
-                if (!FeishuApi.RecordsLoad(Settings.FeishuTableApp, Settings.FeishuTableId, vLines, vIds)
-                    || !SameSet(AgendaStore.CanonicalLines(vLines), merged))
-                {
-                    return SetFatal(out fatal, "远端未收敛，将在下次轮询重试：" + FeishuApi.LastError);
-                }
+                if (!FeishuApi.EventDelete(Settings.FeishuCalId, did))
+                    return SetFatal(out fatal, FeishuApi.LastError);
                 changed = true;
             }
 
-            // 快照提交（审查 S03）：写失败不再只报错——先把"已应用状态"落到 pending
-            // 文件（原子写），下轮据此恢复共同基线；否则旧快照会让远端删除复活
-            if (!SaveSnapshot(merged, Settings.FeishuTableApp))
+            // 6) 映射状态落盘（C3：写失败不是灾难——下轮经 ⑦ 采纳重新对账，不产生重复事件）
+            if (!SaveCalState(plan.NewState, Settings.FeishuCalId))
             {
-                WritePending(merged);
-                return SetFatal(out fatal, "同步已应用，但快照写入失败——已记录待恢复状态，下轮同步将先恢复共同基线再继续（期间远端删除不会被复活）。", FeishuErrorKind.Other);
+                return SetFatal(out fatal, "同步已应用，但映射状态写入失败——下轮同步将自动重新对账（值对账幂等，不会产生重复事件）。", FeishuErrorKind.Other);
             }
-            ClearPending();
+
             Settings.FeishuLastSync = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             ClearErrorState(); // F2：成功即清空 FeishuLastError/At 与 LastErrorKind（Save 在下一行，写盘节奏不变）
             Settings.Save();
-            string head = "已是最新，共 " + merged.Count + " 条日程";
-            if (addedRemote.Count > 0 || toAdd.Count > 0 || toDel.Count > 0)
+            int managed = 0;
+            foreach (KeyValuePair<string, string> kv in plan.NewState) if (kv.Value.Length > 0) managed++;
+            string head = "已是最新，飞书日历 " + managed + " 条日程（本地 " + localTotal + "）";
+            if (plan.Imported > 0 || plan.Uploaded > 0 || plan.DeletedCount > 0 || plan.PatchIds.Count > 0)
             {
-                head = "已同步，共 " + merged.Count + " 条日程";
-                if (addedRemote.Count > 0) head += " · 拉取 " + addedRemote.Count;
-                if (toAdd.Count > 0) head += " · 上传 " + toAdd.Count;
-                if (toDel.Count > 0) head += " · 删除 " + toDel.Count;
+                head = "已同步，飞书日历 " + managed + " 条日程";
+                if (plan.Imported > 0) head += " · 拉取 " + plan.Imported;
+                if (plan.Uploaded > 0) head += " · 上传 " + plan.Uploaded;
+                if (plan.PatchIds.Count > 0) head += " · 更新 " + plan.PatchIds.Count;
+                if (plan.DeletedCount > 0) head += " · 删除 " + plan.DeletedCount;
             }
             return head;
         }
-
-        // 本轮扫描中"日程列为空"的记录 id（CanonicalLine 为空串；结束时并入待删除）
-        private static List<string> _emptyFieldIds = new List<string>();
 
         // ---------- F4：连接 / 修复 / 立即同步 / 断开（统一返回 FeishuOutcome） ----------
 
@@ -6465,53 +7133,12 @@ namespace ChinaClock
             return oc;
         }
 
-        // R1a：探测表格可读并补齐列（Connect 已有表格分支与 Repair 共用，两条路径
-        // 语义完全一致）。「日程」列缺失时只在探测结果为 0 条记录（没有可丢的数据）
-        // 才创建——表内有记录就补一个空「日程」列，下一轮同步会把全部记录当
-        // "空日程列记录"清掉、基线非空时本地也会被清空（两端清空），绝不自动做；
-        // 「解析」列维持"缺失即补、失败不阻断"。表格不可读按原文分类返回
-        //（TableMissing 由调用方决定是否重建）；FieldExists 自身失败（LastError 非空）
-        // → 失败返回、不建列
-        private static FeishuOutcome ProbeTableAndEnsureColumns(string tableApp, string tableId)
-        {
-            List<string> probe = new List<string>(), probeIds = new List<string>();
-            if (!FeishuApi.RecordsLoad(tableApp, tableId, probe, probeIds))
-            {
-                FeishuErrorKind loadKind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
-                return OutcomeFail(loadKind, DecorateLoadError(FeishuApi.LastError, loadKind));
-            }
-            bool agendaOk = FeishuApi.FieldExists(tableApp, tableId, FeishuApi.FieldAgenda);
-            if (!agendaOk && FeishuApi.LastError.Length > 0)
-            {
-                // 字段列表接口调用失败（网络/权限/token）：不建列，按分类返回
-                FeishuErrorKind k = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
-                return OutcomeFail(k, "确认「日程」列是否存在失败：" + FeishuApi.LastError);
-            }
-            if (!agendaOk)
-            {
-                if (probe.Count > 0)
-                {
-                    return OutcomeFail(FeishuErrorKind.ColumnMissing,
-                        "同步表格缺少「日程」列且表内有记录，不能自动修复（自动建列会让这些记录被当成空记录清空）。请把列名改回「日程」后重试；或断开后重新连接");
-                }
-                if (!FeishuApi.FieldEnsure(tableApp, tableId, FeishuApi.FieldAgenda))
-                {
-                    FeishuErrorKind k = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
-                    return OutcomeFail(k, "补齐「日程」列失败：" + FeishuApi.LastError);
-                }
-            }
-            FeishuApi.FieldEnsure(tableApp, tableId, FeishuApi.FieldParse); // 展示列，缺失即补，失败不阻断（F1 另有轮内自愈）
-            FeishuApi.LinkShareEnable(tableApp); // 手机端打开用；失败可在文档里手动设置分享
-            return OutcomeOk(false, "表格可读，列已确认");
-        }
-
-        // 向导"连接"（F4/R1/R4/R6 重做）：候选凭据先行鉴权（a，鉴权失败按真实原因
-        // 分类）→ 已有表格经共用 helper 探测+补列（b，仅 TableMissing 才重建）→
-        // 重建全程用局部变量、就绪后一次性落盘（c）→ 字段/链接分享 → 首次全量同步。
-        // 无用户交互。allowCreate=false 时表格不存在直接失败、绝不建表。
-        // 任何一步失败都不改动 Feishu* 设置——不再出现"错 Secret 覆盖正确凭据"或
-        // "表格配置被清空后建表又失败 → 内存半清空 → MaybePoll 停摆到重启"
-        public static FeishuOutcome Connect(string appId, string secret, bool allowCreate)
+        // 向导"连接"（F4/R1/R4/R6 重做日历版）：候选凭据先行鉴权（a，鉴权失败按真实
+        // 原因分类）→ 已有日历探活复用（b，仅日历真被删才重建）→ 手机号换 open_id
+        // 并授权 ACL（writer，手机端可编辑）→ 重建全程用局部变量、就绪后一次性落盘（c）
+        // → 首次全量对账。无用户交互。allowCreate=false 时日历不存在直接失败、绝不建。
+        // 任何一步失败都不改动 Feishu* 设置——不再出现"错 Secret 覆盖正确凭据"
+        public static FeishuOutcome Connect(string appId, string secret, string mobile, bool allowCreate)
         {
             if (appId == null || appId.Trim().Length == 0) return OutcomeFail(FeishuErrorKind.Other, "App ID 不能为空");
             bool hasNewSecret = secret != null && secret.Length > 0;
@@ -6542,57 +7169,48 @@ namespace ChinaClock
                 string enc = DpCred.Protect(secretPlain);
                 if (enc.Length == 0) return OutcomeFail(FeishuErrorKind.Other, "凭据加密失败（DPAPI 不可用）");
 
-                // F4c：表格配置先进局部变量，全部就绪后才一次性写入 Settings
-                string tableApp = Settings.FeishuTableApp;
-                string tableId = Settings.FeishuTableId;
-                string docUrl = Settings.FeishuDocUrl;
+                // F4c：日历/授权配置先进局部变量，全部就绪后才一次性写入 Settings
+                string calId = Settings.FeishuCalId;
 
-                // F4b/R1a：已配置过表格 → 经共用 helper 探测+补列。仅 TableMissing
-                //（表真被删了）才清空并重建；Network/Permission/ColumnMissing/Other
-                // 保持表格配置原样、设置零改动直接失败——网络抖动不再触发重建，
-                // 「日程」列被改名的表也不会被自动补出空列
-                if (tableApp.Length > 0)
+                // F4b：已配置过日历 → 探活复用。仅日历真被删（CalendarMissing）才重建；
+                // Network/Permission/Other 保持配置原样、设置零改动直接失败——网络抖动
+                // 不再触发重建出重复日历
+                if (calId.Length > 0 && !FeishuApi.CalProbe(calId))
                 {
-                    FeishuOutcome probe = ProbeTableAndEnsureColumns(tableApp, tableId);
-                    if (!probe.Ok)
-                    {
-                        if (probe.Kind != FeishuErrorKind.TableMissing) return probe;
-                        tableApp = "";
-                        tableId = "";
-                        docUrl = "";
-                    }
+                    FeishuErrorKind probeKind = ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode);
+                    if (probeKind != FeishuErrorKind.CalendarMissing)
+                        return OutcomeFail(probeKind, "确认同步日历失败：" + FeishuApi.LastError);
+                    calId = ""; // 日历真被删了 → 重建
                 }
-                if (tableApp.Length == 0)
+                if (calId.Length == 0)
                 {
-                    // F4c：重建流程。新表就绪（建表 + 补字段）之前不碰 Settings。
-                    // 新表 0 条记录，FieldEnsure(日程) 无可丢数据，不受 R1a 限制
                     if (!allowCreate)
-                        return OutcomeFail(FeishuErrorKind.TableMissing, "同步表格不存在（可能已被删除）。请在飞书找回或新建表格后重试连接");
-                    string tid, newDocUrl;
-                    string appToken = FeishuApi.BitableCreate(Brand.DisplayName + " · 日程同步", out tid, out newDocUrl);
-                    if (appToken == null)
+                        return OutcomeFail(FeishuErrorKind.CalendarMissing, "同步日历不存在（可能已被删除）。请在飞书找回日历或断开后重新连接");
+                    calId = FeishuApi.CalCreate(Brand.DisplayName + " · 日程");
+                    if (calId == null)
                         return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
-                    if (string.IsNullOrEmpty(tid)) tid = FeishuApi.BitableDefaultTable(appToken); // 兜底：列表取第一个
-                    if (string.IsNullOrEmpty(tid))
-                        return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
-                    if (!FeishuApi.FieldEnsure(appToken, tid, FeishuApi.FieldAgenda))
-                        return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
-                    FeishuApi.FieldEnsure(appToken, tid, FeishuApi.FieldParse); // 展示列，失败不阻断
-                    FeishuApi.LinkShareEnable(appToken);
-                    docUrl = newDocUrl != null ? newDocUrl : "";
-                    // 新空表基线：从零开始（本地全量上传、无删除）。写失败安全——快照缺失
-                    // 时 LoadSnapshot 返回空集，合并退化为"只并集、不删除"，不会误删
-                    SaveSnapshot(new List<string>(), appToken);
-                    tableApp = appToken;
-                    tableId = tid;
                 }
 
-                // F4a/F4c：到这里鉴权、表格、字段全部就绪 → 一次性提交凭据与表格配置
+                // 授权：手机号换 open_id（已有缓存且本次未填手机号 → 复用），然后加为
+                // 日历成员（writer=编辑者，手机端可直接增删改日程，双向同步的根基）
+                string openId = Settings.FeishuOpenId;
+                string mobileNorm = mobile != null ? mobile.Trim() : "";
+                if (mobileNorm.Length > 0 || openId.Length == 0)
+                {
+                    if (mobileNorm.Length == 0)
+                        return OutcomeFail(FeishuErrorKind.Other, "请填写你的飞书手机号（用于把共享日历授权给你，数据只进你自己的租户）");
+                    openId = FeishuApi.UserIdByMobile(mobileNorm);
+                    if (openId == null)
+                        return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
+                }
+                if (!FeishuApi.CalAclAdd(calId, openId))
+                    return OutcomeFail(ClassifyError(FeishuApi.LastError, FeishuApi.LastStatus, FeishuApi.LastBizCode), FeishuApi.LastError);
+
+                // F4a/F4c：到这里鉴权、日历、授权全部就绪 → 一次性提交凭据与日历配置
                 Settings.FeishuAppId = appIdNorm;
                 Settings.FeishuSecretEnc = enc;
-                Settings.FeishuTableApp = tableApp;
-                Settings.FeishuTableId = tableId;
-                Settings.FeishuDocUrl = docUrl;
+                Settings.FeishuCalId = calId;
+                Settings.FeishuOpenId = openId;
                 Settings.FeishuEnabled = true;
                 ClearErrorState(); // F2：重连成功即清掉历史故障（随本次 Save 落盘）
                 Settings.Save();
@@ -6601,27 +7219,26 @@ namespace ChinaClock
                 bool changed, fatal;
                 string msg = SyncOnce(out changed, out fatal);
                 if (fatal) return OutcomeFail(LastErrorKind, "已连接，但首次同步失败：" + msg);
-                return OutcomeOk(changed, "已连接并完成首次同步：" + msg + (Settings.FeishuDocUrl.Length > 0 ? "\n" + Settings.FeishuDocUrl : ""));
+                return OutcomeOk(changed, "已连接并完成首次同步：" + msg +
+                    "\n请在飞书客户端「日历」里订阅「" + Brand.DisplayName + " · 日程」，手机上即可查看与编辑");
             }
             finally
             {
-                // R4：提交前的任何失败路径（探测 ColumnMissing/权限/网络/建表失败…）
-                // 都失效共享 token 缓存，杜绝"旧凭据配置 + 候选应用 token"错位
+                // R4：提交前的任何失败路径（探活/建日历/授权失败…）都失效共享 token
+                // 缓存，杜绝"旧凭据配置 + 候选应用 token"错位
                 if (!committed) FeishuApi.InvalidateToken();
             }
         }
 
-        // F4d/R1a：修复路径（供界面"修复"入口调用）：鉴权 → 探测+补列（与 Connect
-        // 共用同一 helper）→ 立即同步。绝不建新表——表格不存在返回 Kind=TableMissing，
-        // 界面据此引导重新连接；「日程」列缺失且表内有记录时 helper 返回
-        // Kind=ColumnMissing 且不建列、不同步（修复入口绝不会把有数据的表补出空
-        // 「日程」列，否则 R1 推演的两端清空会被自己的修复入口触发）
-        // V4：Repair 的失败出口——已连接（表格配置仍在）时把失败落到持久化错误状态，
+        // F4d：修复路径（供界面"修复"入口调用）：鉴权 → 重新授权日历（ACL 可能被
+        // 用户在飞书端移除，best-effort 补回）→ 立即同步。绝不建新日历——日历不存在
+        // 返回 Kind=CalendarMissing，界面据此引导重新连接
+        // V4：Repair 的失败出口——已连接（日历配置仍在）时把失败落到持久化错误状态，
         // 让状态卡/设置页与反馈行说同一件事；未连接时不碰（没有可纠正的卡片）。
         // SyncNow 之后的失败已由 SyncOnce 的 SetFatal 记录，不再经此重复落盘
         private static FeishuOutcome RepairFail(FeishuErrorKind kind, string msg)
         {
-            if (Settings.FeishuTableApp.Length > 0 && Settings.FeishuTableId.Length > 0) RecordError(kind, msg);
+            if (Settings.FeishuCalId.Length > 0) RecordError(kind, msg);
             return OutcomeFail(kind, msg);
         }
 
@@ -6629,8 +7246,8 @@ namespace ChinaClock
         {
             if (Settings.FeishuAppId.Length == 0 || Settings.FeishuSecretEnc.Length == 0)
                 return RepairFail(FeishuErrorKind.Credential, "尚未保存飞书凭据，请先在设置中完成连接");
-            if (Settings.FeishuTableApp.Length == 0 || Settings.FeishuTableId.Length == 0)
-                return RepairFail(FeishuErrorKind.TableMissing, "未配置同步表格，请断开后重新连接");
+            if (Settings.FeishuCalId.Length == 0)
+                return RepairFail(FeishuErrorKind.CalendarMissing, "未配置同步日历，请断开后重新连接");
             string token = FeishuApi.GetToken(false);
             if (token == null)
             {
@@ -6639,10 +7256,10 @@ namespace ChinaClock
                 if (authKind == FeishuErrorKind.None || authKind == FeishuErrorKind.Other) authKind = FeishuErrorKind.Credential;
                 return RepairFail(authKind, FeishuApi.LastError);
             }
-            FeishuOutcome probe = ProbeTableAndEnsureColumns(Settings.FeishuTableApp, Settings.FeishuTableId);
-            if (!probe.Ok) return RepairFail(probe.Kind, probe.Message);
+            if (Settings.FeishuOpenId.Length > 0)
+                FeishuApi.CalAclAdd(Settings.FeishuCalId, Settings.FeishuOpenId); // best-effort：失败不阻断
             FeishuOutcome sync = SyncNow();
-            if (!sync.Ok) return OutcomeFail(sync.Kind, "已补齐字段，但同步仍失败：" + sync.Message);
+            if (!sync.Ok) return OutcomeFail(sync.Kind, "已重新授权，但同步仍失败：" + sync.Message);
             return OutcomeOk(sync.Changed, "修复完成：" + sync.Message);
         }
 
@@ -6656,21 +7273,19 @@ namespace ChinaClock
             return OutcomeOk(changed, msg);
         }
 
-        // F4f：断开并清除全部飞书痕迹（凭据/表格配置/错误状态/快照/pending）。
-        // 本地日程文件与云端表格都不动，重连可复用云端数据
+        // F4f：断开并清除全部飞书痕迹（凭据/日历配置/错误状态/映射状态）。
+        // 本地日程文件与云端日历都不动；FeishuOpenId 保留（非敏感，重连时免填手机号，
+        // 重新填入凭据即可复用原日历）
         public static void Disconnect()
         {
             Settings.FeishuEnabled = false;
             Settings.FeishuAppId = "";
             Settings.FeishuSecretEnc = "";
-            Settings.FeishuTableApp = "";
-            Settings.FeishuTableId = "";
-            Settings.FeishuDocUrl = "";
+            Settings.FeishuCalId = "";
             Settings.FeishuLastSync = "";
             ClearErrorState(); // F2：断开即清空 FeishuLastError/At
             Settings.Save();
-            DeleteSnapshot();
-            ClearPending(); // 残留 pending 会在下次连接时被新表快照覆盖，但显式清掉更干净
+            DeleteCalState(); // 映射状态作废——重连后值对账会重新采纳，不产生重复事件
             _lastErrText = "";
             _lastErrNotify = DateTime.MinValue;
         }
@@ -6678,14 +7293,14 @@ namespace ChinaClock
         // ---------- U1/U2/U3：界面状态推导与文案（纯函数，--selftest 覆盖，无网络无副作用） ----------
 
         // U1：五态推导。规则（与任务书一致，顺序即优先级）：
-        //   凭据 = FeishuAppId 与 FeishuSecretEnc 均非空；表格 = FeishuTableApp 与 FeishuTableId 均非空
+        //   凭据 = FeishuAppId 与 FeishuSecretEnc 均非空；日历 = FeishuCalId 非空
         //   两者皆无 → Unconfigured；恰缺其一 → ConnectFailed（上次连接没走完）；
         //   齐全且未启用 → Paused（暂停优先于 Error：用户主动暂停时不该拿旧故障吓人）；
         //   齐全、启用且有持久化错误 → Error；齐全、启用 → Syncing
-        internal static FeishuUiState DeriveState(bool hasCredentials, bool hasTable, bool enabled, string lastError)
+        internal static FeishuUiState DeriveState(bool hasCredentials, bool hasCalendar, bool enabled, string lastError)
         {
-            if (!hasCredentials && !hasTable) return FeishuUiState.Unconfigured;
-            if (!hasCredentials || !hasTable) return FeishuUiState.ConnectFailed;
+            if (!hasCredentials && !hasCalendar) return FeishuUiState.Unconfigured;
+            if (!hasCredentials || !hasCalendar) return FeishuUiState.ConnectFailed;
             if (!enabled) return FeishuUiState.Paused;
             if (!string.IsNullOrEmpty(lastError)) return FeishuUiState.Error;
             return FeishuUiState.Syncing;
@@ -6712,7 +7327,7 @@ namespace ChinaClock
             switch (state)
             {
                 case FeishuUiState.Unconfigured:
-                    return "未配置 · 可与手机 / 其他电脑互通";
+                    return "未配置 · 日程可同步到飞书日历（手机可看可改）";
                 case FeishuUiState.ConnectFailed:
                     return "连接未完成 · 点击查看";
                 case FeishuUiState.Paused:
@@ -6726,7 +7341,7 @@ namespace ChinaClock
                     return "同步失败：" + OneLineLimit(lastError, 48);
                 default: // Syncing
                 {
-                    if (pollMinutes < 1) pollMinutes = 2; // 与 MaybePoll 同规则：异常值回落 2 分钟
+                    if (pollMinutes < 1) pollMinutes = 10; // 与 MaybePoll/新默认同规则：异常值回落 10 分钟（免费版额度友好）
                     string t = ShortTime(lastSync, now);
                     return "已连接 · 每 " + pollMinutes + " 分钟自动同步 · " + (t.Length > 0 ? "上次 " + t : "尚未同步");
                 }
@@ -6734,11 +7349,10 @@ namespace ChinaClock
         }
 
         // U3：Error 态按 Kind 的提示文案与按钮组合（纯函数，界面与 --selftest 共用）。
-        //   offerRepair        → 界面出现 [修复并重试]（FeishuSync.Repair：只补字段不建表）
-        //   offerRecreate      → 界面出现 [重新连接并建表]（需确认；仅表格真被删时）
+        //   offerRepair        → 界面出现 [修复并重试]（FeishuSync.Repair：重新授权 + 同步，不建日历）
+        //   offerRecreate      → 界面出现 [重新连接并建日历]（需确认；仅日历真被删时）
         //   focusCredentials   → 界面出现 [更换凭据]（展开凭据区并聚焦 Secret）
-        // ColumnMissing 特例：绝不提供任何修复（R1c——修复入口自动建空「日程」列会让
-        // 表内记录被当成空记录清空），只给 [重试]，由用户在飞书端恢复列名
+        // BotMissing 特例：不提供修复——机器人能力只能在开发者后台手动添加，加完自动恢复
         internal static string ErrorHint(FeishuErrorKind kind, out bool offerRepair, out bool offerRecreate, out bool focusCredentials)
         {
             offerRepair = false;
@@ -6746,20 +7360,17 @@ namespace ChinaClock
             focusCredentials = false;
             switch (kind)
             {
-                case FeishuErrorKind.FieldMissing:
-                    offerRepair = true;
-                    return "表格缺少「解析」展示列，「修复并重试」会自动补上";
+                case FeishuErrorKind.BotMissing:
+                    return "应用未添加「机器人」能力：开发者后台 → 添加应用能力 → 机器人，添加后点「重试」";
                 case FeishuErrorKind.Permission:
                     offerRepair = true; // 权限补不回来，修复会如实报错；重试按钮给"权限已开通"后的快速验证
-                    return "应用缺少 API 权限：开发者后台 → 权限管理 → 开通 bitable:app / drive:drive 后重试";
+                    return "应用缺少 API 权限：开发者后台 → 权限管理 → 开通 " + FeishuApi.ScopeCalendar + " 与 " + FeishuApi.ScopeContactId + " 后重试";
                 case FeishuErrorKind.Credential:
                     focusCredentials = true;
                     return "凭据无效或已失效，请更换凭据";
-                case FeishuErrorKind.TableMissing:
+                case FeishuErrorKind.CalendarMissing:
                     offerRecreate = true;
-                    return "同步表格可能已被删除。重新连接会新建一张表并上传本地日程";
-                case FeishuErrorKind.ColumnMissing:
-                    return "请在飞书表格里把列名改回「日程」，或删除空的记录行；此情况不提供自动修复";
+                    return "同步日历可能已被删除。重新连接会新建一个日历并上传本地日程";
                 case FeishuErrorKind.Network:
                     return "网络不可用，恢复后会自动重试";
                 default: // Other/None：拿不准 → 重试 + 修复并重试都给（修复失败也会如实回报）
@@ -6797,27 +7408,27 @@ namespace ChinaClock
         // F3/R2/R3b：错误分类。httpStatus/bizCode 为 0 时忽略（R3b：不再有"0 状态+0
         // 业务码 → Network"的兜底——持久化的本地错误文本如"agenda.txt 正被占用"
         // 会被误归 Network；未知文本一律 Other）。分类要宽容：拿不准一律 Other。
-        // 信号约定：
-        //   [1254045]/FieldNameNotFound（含 "field"+"not found" 组合）→ FieldMissing（专指
-        //     可自愈的「解析」展示列；「日程」列问题由护栏显式给 ColumnMissing，不走推断）
+        // 信号约定（v1.5 日历方向）：
+        //   [190007]/bot_id/机器人 → BotMissing（日历 API 应用身份要求已添加机器人能力）
         //   鉴权失败 / app_id / app_secret / tenant_access_token / 凭据、HTTP 401 → Credential
         //   permission / scope / 权限、HTTP 403 → Permission
-        //   HTTP 404、"NotFound"/"not found" 类 → TableMissing
-        //     （R2：不再认"表格可能被删除"——那是本程序追加的装饰文案，必须先按原文
-        //     分类、仅 TableMissing 才追加，否则超时会被这句带偏成"表格已被删除"）
+        //   HTTP 404、"NotFound"/"not found"、[191000]/[191001]/[191003]
+        //     （日历不存在/无效/已删/类型不符）→ CalendarMissing
+        //     （R2：不再认"日历可能被删除"——那是本程序追加的装饰文案，必须先按原文
+        //     分类、仅 CalendarMissing 才追加，否则超时会被这句带偏成"日历已被删除"）
         //   超时/WebException 常见英文文案、中文 .NET 网络异常（基础连接已经关闭/
         //     无法解析/远程名称/连接已关闭/请求被中止/发送时发生错误）、网络错误 → Network
-        // 注：飞书业务码官方清单未联网核实，1254045 之外不做精确映射，依赖响应 msg 文本。
-        // 顺序即优先级：凭据类信号先于 NotFound（"app id not found" 是鉴权问题不是缺表），
-        // 权限先于表格（权限错误不能误归缺表）
+        // 注：飞书业务码官方清单未联网核实，190007/191000 族之外不做精确映射，依赖响应 msg 文本。
+        // 顺序即优先级：机器人/凭据类信号先于 NotFound（"app id not found" 是鉴权问题
+        // 不是缺日历），权限先于日历（权限错误不能误归缺日历）
         internal static FeishuErrorKind ClassifyError(string msg, int httpStatus, int bizCode)
         {
             string s = msg == null ? "" : msg.Trim();
             string low = s.ToLowerInvariant();
             if (low.Length == 0 && httpStatus == 0 && bizCode == 0) return FeishuErrorKind.None;
-            if (bizCode == 1254045 || low.Contains("1254045") || low.Contains("fieldnamenotfound")
-                || (low.Contains("field") && low.Contains("not found")))
-                return FeishuErrorKind.FieldMissing;
+            if (bizCode == 190007 || low.Contains("190007") || low.Contains("bot_id")
+                || low.Contains("机器人"))
+                return FeishuErrorKind.BotMissing;
             if (low.Contains("鉴权失败") || low.Contains("app_id") || low.Contains("app id")
                 || low.Contains("app_secret") || low.Contains("app secret")
                 || low.Contains("tenant_access_token") || low.Contains("凭据")
@@ -6825,8 +7436,11 @@ namespace ChinaClock
                 return FeishuErrorKind.Credential;
             if (httpStatus == 403 || low.Contains("permission") || low.Contains("scope") || low.Contains("权限"))
                 return FeishuErrorKind.Permission;
-            if (httpStatus == 404 || low.Contains("notfound") || low.Contains("not found"))
-                return FeishuErrorKind.TableMissing;
+            if (httpStatus == 404 || bizCode == 191000 || bizCode == 191001 || bizCode == 191003
+                || low.Contains("notfound") || low.Contains("not found")
+                || low.Contains("191000") || low.Contains("191001") || low.Contains("191003")
+                || low.Contains("日历没有找到") || low.Contains("日历已经被删除") || low.Contains("invalid calendar"))
+                return FeishuErrorKind.CalendarMissing;
             if (low.Contains("超时") || low.Contains("timeout") || low.Contains("timed out")
                 || low.Contains("网络错误") || low.Contains("网络异常") || low.Contains("无法连接")
                 // R3b：中文 .NET/HttpWebRequest 网络异常文案（zh-CN 运行时下 WebException 消息）
@@ -6840,30 +7454,15 @@ namespace ChinaClock
             return FeishuErrorKind.Other;
         }
 
-        // R2：加载失败文案装饰（纯函数）——仅表格缺失类错误追加"表格可能被删除"引导。
-        // 此前任何失败都拼这句，分类器又把它当 TableMissing 信号，一次超时就会被
-        // 误报成"表格已被删除"并诱导用户重建出重复表
+        // R2：加载失败文案装饰（纯函数）——仅日历缺失类错误追加"日历可能被删除"引导。
+        // 此前任何失败都拼这句，分类器又把它当缺失信号，一次超时就会被
+        // 误报成"日历已被删除"并诱导用户重建出重复日历
         internal static string DecorateLoadError(string lastError, FeishuErrorKind kind)
         {
             string s = lastError == null ? "" : lastError;
-            return kind == FeishuErrorKind.TableMissing
-                ? s + "（表格可能被删除，可在飞书同步设置中重新连接）"
+            return kind == FeishuErrorKind.CalendarMissing
+                ? s + "（同步日历可能被删除，可在飞书同步设置中重新连接）"
                 : s;
-        }
-
-        // R1b：空列护栏判定（纯函数）——远端 ≥1 条记录且「日程」值全部为空、且共同
-        // 基线非空时才拦截。基线为空时 Merge(∅, local, ∅)=local，本地不会被清空，
-        // 放行走"以本地恢复远端"的正常路径
-        internal static bool ShouldGuardEmptyRemote(bool remoteAllEmpty, bool baselineNonEmpty)
-        {
-            return remoteAllEmpty && baselineNonEmpty;
-        }
-
-        // R1b：列存在但读出全空时的护栏文案（列被改名/重建，或用户真清空了全部单元格）
-        private static string EmptyRemoteHint(int recordCount)
-        {
-            return "表格里有 " + recordCount + " 条记录但「日程」列全部为空（列可能被改名或重建）。"
-                + "为防止误删，本轮未同步：若确实要清空，请删除这些记录行；若列被改名，请改回「日程」";
         }
 
         // R3a/U0：持久化的分类名 → 枚举（纯函数）。空/未知一律 None——旧版本 settings.ini
@@ -6880,134 +7479,34 @@ namespace ChinaClock
             return FeishuErrorKind.None;
         }
 
-        // F1：上传自愈判定（纯函数）。仅字段缺失类错误才值得补「解析」列重试——
-        // 权限/网络等其他错误补列也无济于事，直接 fatal 走常规轮询重试节奏
-        internal static bool ShouldSelfHealField(string lastError, int bizCode)
+        // ---------- 事件映射状态（C3：feishu-calendar-state.txt） ----------
+
+        private const string CalStateMark = "# ChinaClock 飞书日历同步状态（勿手改）";
+
+        // 原子写（审查 S03 同款）：临时文件 + File.Replace，读者永远看到完整状态。
+        // 返回 false=写失败（必须可见——引擎据此报 fatal；值对账幂等，下轮经 ⑦ 采纳
+        // 重新对账即可恢复一致，不会产生重复事件或误删）
+        public static bool SaveCalState(Dictionary<string, string> state, string calId)
         {
-            return ClassifyError(lastError, 0, bizCode) == FeishuErrorKind.FieldMissing;
+            return SaveCalStateTo(CalStatePath, state, calId);
         }
 
-        // F5：远端「日程」列整体为空的判定（纯函数）。≥1 条记录且全部为空（含 null/
-        // 空白）才返回 true——空表/无记录返回 false，不触发护栏
-        internal static bool RemoteAllEmpty(List<string> remote)
+        public static Dictionary<string, string> LoadCalState(string calId)
         {
-            if (remote == null || remote.Count == 0) return false;
-            for (int i = 0; i < remote.Count; i++)
-            {
-                string t = remote[i];
-                if (t != null && t.Trim().Length > 0) return false;
-            }
-            return true;
+            return LoadCalStateFrom(CalStatePath, calId);
         }
 
-        // ---------- 三方合并（纯函数，--selftest 覆盖） ----------
-
-        // prev=上次两端共同状态；本地/远端各自的增删都生效。同一行文本两端同时
-        // 改（=一边删旧行一边加新行）时两个新行都保留，宁多勿丢。
-        // 快照丢失（首连/换表/删状态文件）时 prev=∅ → 只并集、不产生删除，防误删
-        internal static List<string> Merge(List<string> prev, List<string> local, List<string> remote)
-        {
-            var P = new HashSet<string>(prev);
-            var L = new HashSet<string>(local);
-            var R = new HashSet<string>(remote);
-            var addedL = new HashSet<string>(L); addedL.ExceptWith(P);
-            var removedL = new HashSet<string>(P); removedL.ExceptWith(L);
-            var addedR = new HashSet<string>(R); addedR.ExceptWith(P);
-            var removedR = new HashSet<string>(P); removedR.ExceptWith(R);
-            var result = new HashSet<string>(P);
-            result.IntersectWith(L);
-            result.IntersectWith(R);
-            foreach (string s in addedL) if (!removedR.Contains(s)) result.Add(s);
-            foreach (string s in addedR) if (!removedL.Contains(s)) result.Add(s);
-            List<string> list = new List<string>(result);
-            list.Sort(CompareLines);
-            return list;
-        }
-
-        internal static bool SameSet(List<string> a, List<string> b)
-        {
-            var sa = new HashSet<string>(a);
-            var sb = new HashSet<string>(b);
-            if (sa.Count != sb.Count) return false;
-            foreach (string s in sa) if (!sb.Contains(s)) return false;
-            return true;
-        }
-
-        // 行排序键：倒数 → 农历每年 → 公历每年 → 一次性（按日期/时间），与
-        // AgendaStore.WriteFile 的分组顺序一致；同文本天然稳定
-        internal static int Rank(AgendaItem it)
-        {
-            return it.Countdown ? 0 : (it.LunarMonth > 0 ? 1 : (it.SolarMonth > 0 ? 2 : 3));
-        }
-
-        internal static int CompareLines(string a, string b)
-        {
-            AgendaItem x = AgendaStore.ParseLine(a), y = AgendaStore.ParseLine(b);
-            int rx = x != null ? Rank(x) : 9, ry = y != null ? Rank(y) : 9;
-            if (rx != ry) return rx - ry;
-            if (x != null && y != null)
-            {
-                if (rx == 1) { int c = (x.LunarMonth * 100 + x.LunarDay) - (y.LunarMonth * 100 + y.LunarDay); if (c != 0) return c; }
-                if (rx == 2) { int c = (x.SolarMonth * 100 + x.SolarDay) - (y.SolarMonth * 100 + y.SolarDay); if (c != 0) return c; }
-                if (rx == 3)
-                {
-                    int c = x.Date.CompareTo(y.Date);
-                    if (c != 0) return c;
-                    c = string.CompareOrdinal(x.Time ?? "", y.Time ?? "");
-                    if (c != 0) return c;
-                }
-            }
-            return string.CompareOrdinal(a, b);
-        }
-
-        // 远端「解析」列展示文本（手机端可读；权威内容在「日程」列）
-        public static string DescribeLine(string line)
-        {
-            AgendaItem it = AgendaStore.ParseLine(line);
-            if (it == null) return "";
-            var sb = new StringBuilder();
-            if (it.Countdown) sb.Append("倒数日 " + it.Date.ToString("yyyy-MM-dd") + " ");
-            else if (it.LunarMonth > 0) sb.Append("农历每年 " + it.LunarMonth.ToString("00") + "-" + it.LunarDay.ToString("00") + " ");
-            else if (it.SolarMonth > 0) sb.Append("每年 " + it.SolarMonth.ToString("00") + "-" + it.SolarDay.ToString("00") + " ");
-            else
-            {
-                sb.Append(it.Date.ToString("yyyy-MM-dd"));
-                if (it.EndDate > it.Date) sb.Append(" 至 " + it.EndDate.ToString("yyyy-MM-dd"));
-                sb.Append(" ");
-            }
-            if (it.AdvanceDays > 0) sb.Append("提前" + it.AdvanceDays + "天 ");
-            sb.Append(it.Time != null ? it.Time + " " + it.Text : it.Text);
-            return sb.ToString().Trim();
-        }
-
-        // ---------- 快照状态（feishu-sync-state.txt） ----------
-
-        private const string SnapMark = "# ChinaClock 飞书同步快照（勿手改）";
-
-        // 返回 false=快照写入失败（审查 R03 路径B：此前 void+catch{} 吞错，磁盘上仍是
-        // 旧快照，下一轮会把远端删除"复活"；失败必须可见）
-        public static bool SaveSnapshot(List<string> lines, string tableApp)
-        {
-            return SaveSnapshotTo(StatePath, lines, tableApp);
-        }
-
-        public static List<string> LoadSnapshot()
-        {
-            return LoadSnapshotFrom(StatePath, Settings.FeishuTableApp);
-        }
-
-        // 原子写（审查 S03）：临时文件 + File.Replace，读者永远看到完整快照，
-        // 不会读到写了一半的内容
-        public static bool SaveSnapshotTo(string path, List<string> lines, string tableApp)
+        // 显式路径变体（--selftest 用临时目录，不触碰真实数据目录）
+        public static bool SaveCalStateTo(string path, Dictionary<string, string> state, string calId)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 List<string> outp = new List<string>();
-                outp.Add(SnapMark);
-                outp.Add("table=" + (tableApp ?? ""));
+                outp.Add(CalStateMark);
+                outp.Add("cal=" + (calId ?? ""));
                 outp.Add("---");
-                foreach (string s in lines) if (s.Length > 0) outp.Add(s);
+                foreach (KeyValuePair<string, string> kv in state) outp.Add(kv.Key + "\t" + kv.Value);
                 string tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
                 File.WriteAllLines(tmp, outp.ToArray());
                 try { File.Replace(tmp, path, null); }
@@ -7018,66 +7517,47 @@ namespace ChinaClock
             catch { return false; }
         }
 
-        // ---- pending 状态（审查 S03）----
-        // 快照写失败时的可恢复检查点：记录"已应用但未落快照"的共同状态。
-        // 下轮同步先把 pending 补写成快照（基线恢复），再继续差异推导——
-        // 旧基线会把远端已删条目当本地新增重新上传（删除复活）
-        public static readonly string PendingPath = Path.Combine(AgendaStore.DataDir, "feishu-sync-pending.txt");
-
-        public static bool PendingExists()
+        // cal≠状态记录的日历 → 作废返回空（换日历只增不删，防误删——与旧快照换表
+        // 同款防线）。行统一 CanonicalLine 迁移别名；""=不可管理占位原样保留
+        public static Dictionary<string, string> LoadCalStateFrom(string path, string calId)
         {
-            try { return File.Exists(PendingPath); } catch { return false; }
-        }
-
-        public static List<string> LoadPending()
-        {
-            return LoadSnapshotFrom(PendingPath, Settings.FeishuTableApp);
-        }
-
-        public static bool WritePending(List<string> lines)
-        {
-            return SaveSnapshotTo(PendingPath, lines, Settings.FeishuTableApp);
-        }
-
-        public static void ClearPending()
-        {
-            try { if (File.Exists(PendingPath)) File.Delete(PendingPath); } catch { }
-        }
-
-        // tableApp≠快照记录的表 → 作废返回空（换表只增不删，防误删）。
-        // 旧行迁移：旧快照可能含别名/不补零原文，统一规范化到当前身份口径
-        public static List<string> LoadSnapshotFrom(string path, string tableApp)
-        {
+            var empty = new Dictionary<string, string>();
             try
             {
-                if (!File.Exists(path)) return new List<string>();
+                if (!File.Exists(path)) return empty;
                 string[] raw = File.ReadAllLines(path);
-                if (raw.Length == 0 || !raw[0].StartsWith(SnapMark)) return new List<string>();
-                string table = "";
+                if (raw.Length == 0 || !raw[0].StartsWith(CalStateMark)) return empty;
+                string cal = "";
                 bool body = false;
-                var list = new List<string>();
-                var seen = new HashSet<string>();
+                var dict = new Dictionary<string, string>();
                 for (int i = 1; i < raw.Length; i++)
                 {
-                    string t = raw[i].Trim();
+                    // 先按 \t 切分再 Trim 各段——不可管理占位行是 "id\t"（值为空串），
+                    // 整行 Trim 会剥掉尾部制表符导致条目被丢弃
+                    string t = raw[i].TrimEnd('\r');
                     if (!body)
                     {
-                        if (t.StartsWith("table=")) table = t.Substring(6);
-                        else if (t == "---") body = true;
+                        string th = t.Trim();
+                        if (th.StartsWith("cal=")) cal = th.Substring(4);
+                        else if (th == "---") body = true;
                         continue;
                     }
-                    // 日程行不可能是 "table=" 或 "---"（ParseLine 不认），头部字段不会串进正文
-                    if (t.Length > 0 && seen.Add(t)) list.Add(t);
+                    int tab = t.IndexOf('\t');
+                    if (tab <= 0) continue;
+                    string id = t.Substring(0, tab).Trim();
+                    string line = t.Substring(tab + 1).Trim();
+                    if (id.Length == 0) continue;
+                    dict[id] = line.Length > 0 ? AgendaStore.CanonicalLine(line) : "";
                 }
-                if (table.Length > 0 && table != tableApp) return new List<string>();
-                return AgendaStore.CanonicalLines(list);
+                if (cal.Length > 0 && cal != calId) return empty;
+                return dict;
             }
-            catch { return new List<string>(); }
+            catch { return empty; }
         }
 
-        public static void DeleteSnapshot()
+        public static void DeleteCalState()
         {
-            try { if (File.Exists(StatePath)) File.Delete(StatePath); } catch { }
+            try { if (File.Exists(CalStatePath)) File.Delete(CalStatePath); } catch { }
         }
     }
 
@@ -7099,41 +7579,34 @@ namespace ChinaClock
     // 逻辑宽 520，高度随状态/折叠区变化，经 ThemedDialog.ResizeTo 重算圆角与关闭热区。
     internal sealed class FeishuSyncForm : ThemedDialog
     {
-        private static readonly int[] PollOptions = { 1, 2, 5, 10 };
+        private static readonly int[] PollOptions = { 1, 2, 5, 10, 30 };
 
-        // 接入教程正文：原第 1 步文案原样沿用——老用户照它接入成功，措辞不能悄悄变化
-        private static readonly string TutIntro =
-            "数据只写入你自己的飞书云文档，不经过任何第三方服务器；Secret 加密保存在本机。";
-        private static readonly string TutBody =
-            "① 开发者后台 →「创建企业自建应用」（名称随意）\r\n" +
-            "     「凭证与基础信息」页可查 App ID / App Secret\r\n" +
-            "② 左侧「添加应用能力」→ 添加「机器人」\r\n" +
-            "③ 左侧「权限管理」→「批量导入/导出权限」\r\n" +
-            "     粘贴复制的 JSON →「下一步，确认新增权限」→「申请开通」\r\n" +
-            "④ 权限显示「待管理员审核」→ admin.feishu.cn → 应用审核 通过\r\n" +
-            "     （个人租户你就是管理员，秒过）\r\n" +
-            "⑤ 无需发布版本；顶部“发布后方可生效”提示可先忽略";
+        // C4：已保存 Secret 的占位掩码——输入框预填它表示"已有加密凭据"（PasswordChar
+        // 下视觉上就是一串圆点，与已保存语义一致），真实值永不回显；提交时归一为空串
+        // = 沿用已保存凭据。真实 Secret 为字母数字串，不会与此撞形；用户改 Secret 时
+        // 先清空再输入即可
+        private const string SavedMask = "●●●●●●●●●●";
 
         private System.Windows.Forms.Timer _refresh; // U4：2s 跟随后台同步（关闭时 Stop+Dispose，可置 null）
         private FeishuUiState _state;
         private bool _building;   // Rebuild 期间抑制控件事件（勾选/下拉初始化回填会触发事件）
         private bool _busy;       // 网络操作进行中：按钮禁用、刷新不重排
         private bool _more;       // 「更多 ▾」折叠区展开（已连接三态）
-        private bool _tut;        // 教程折叠区展开（未配置/连接未完成）
         private string _sig = ""; // U4：上次重绘的状态签名（状态五元组任一变化才重排）
         private string _fbText = "";
         private int _fbKind;      // 0=info 1=success 2=error
         private Label _fb;        // 底部唯一反馈标签（Rebuild 里重建，SetFeedback 直接改它）
         private readonly List<Control> _ui = new List<Control>();              // 本轮布局的控件（重排时整体换掉）
         private readonly List<RoundButton> _actions = new List<RoundButton>(); // 网络操作期间要禁用的按钮
-        private TextBox _tbAppId, _tbSecret; // 凭据输入（凭据区与「更多」区共用同一对字段）
+        private TextBox _tbAppId, _tbSecret, _tbMobile; // 凭据+手机号输入（凭据区与「更多」区共用同一组字段）
 
         public FeishuSyncForm()
             : base("飞书同步", 520, 260)
         {
-            // 教程默认展开与否：从未配置过 → 手把手展开；连接未完成 → 默认收起（界面从简）
-            _tut = FeishuSync.DeriveState(HasCred(), HasTable(), Settings.FeishuEnabled, Settings.FeishuLastError)
-                == FeishuUiState.Unconfigured;
+            // C5：接入弹窗不置顶——对照浏览器教程填凭据是主场景，置顶会把浏览器
+            // 操作区整个盖住且无法切到后面；点浏览器即沉底，点设置窗（模态 owner）
+            // 或 Alt+Tab 随时拉回，Windows 模态标准行为
+            TopMost = false;
             Rebuild();
             // U4：打开期间实时跟随后台同步——"上次同步"随轮询推进、后台故障自动把卡片
             // 切成 Error。仅在 (state,LastSync,LastError,Enabled,PollMinutes) 任一变化时重排，
@@ -7160,23 +7633,24 @@ namespace ChinaClock
         // ---------- 状态与签名 ----------
 
         private static bool HasCred() { return Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0; }
-        private static bool HasTable() { return Settings.FeishuTableApp.Length > 0 && Settings.FeishuTableId.Length > 0; }
+        private static bool HasCal() { return Settings.FeishuCalId.Length > 0; }
 
         // U4：重排条件签名。含折叠区开关（本地状态）与设置五元组（外部变化）
         private string Sig()
         {
-            return _state + "|" + _more + "|" + _tut + "|" + Settings.FeishuLastSync + "|"
+            return _state + "|" + _more + "|" + Settings.FeishuLastSync + "|"
                 + Settings.FeishuLastError + "|" + Settings.FeishuEnabled + "|" + Settings.FeishuPollMinutes;
         }
 
-        // 用户是否正在编辑凭据：文本框聚焦、App ID 与已保存不一致（改了一半）或
-        // Secret 已有输入。此时 2s 刷新必须跳过——不得改写文本框或重排布局
+        // 用户是否正在编辑凭据/手机号：任一文本框聚焦、App ID 与已保存不一致（改了一半）
+        // 或 Secret/手机号已有输入。此时 2s 刷新必须跳过——不得改写文本框或重排布局
         private bool InputsDirty()
         {
             if (_busy) return true;
-            if (_tbAppId != null && (_tbAppId.Focused || _tbSecret.Focused)) return true;
+            if (_tbAppId != null && (_tbAppId.Focused || _tbSecret.Focused || _tbMobile.Focused)) return true;
             if (_tbAppId != null && _tbAppId.Text.Trim() != Settings.FeishuAppId) return true;
-            if (_tbSecret != null && _tbSecret.Text.Length > 0) return true;
+            if (_tbSecret != null && _tbSecret.Text.Length > 0 && _tbSecret.Text != SavedMask) return true; // 掩码=已保存占位，不算改动
+            if (_tbMobile != null && _tbMobile.Text.Length > 0) return true;
             return false;
         }
 
@@ -7200,15 +7674,16 @@ namespace ChinaClock
             _actions.Clear();
             _tbAppId = null;
             _tbSecret = null;
+            _tbMobile = null;
 
             const int W = 520, padL = 22, padR = 22;
             int cw = W - padL - padR;
-            bool hasCred = HasCred(), hasTable = HasTable();
-            _state = FeishuSync.DeriveState(hasCred, hasTable, Settings.FeishuEnabled, Settings.FeishuLastError);
+            bool hasCred = HasCred(), hasCal = HasCal();
+            _state = FeishuSync.DeriveState(hasCred, hasCal, Settings.FeishuEnabled, Settings.FeishuLastError);
 
             int y = _state == FeishuUiState.Unconfigured || _state == FeishuUiState.ConnectFailed
-                ? BuildUnconfigured(W, padL, padR, cw, hasTable)
-                : BuildConnected(W, padL, padR, cw, hasCred, hasTable);
+                ? BuildUnconfigured(W, padL, padR, cw, hasCal)
+                : BuildConnected(W, padL, padR, cw, hasCred, hasCal);
 
             // 底部唯一反馈标签（info=Sub / success=Good / error=Red；重排后原样恢复）
             _fb = MakeLabel(_fbText, _fSub, FbColor(), padL, y, cw, 30);
@@ -7219,20 +7694,33 @@ namespace ChinaClock
             _sig = Sig();
         }
 
-        // 未配置 / 连接未完成：状态头部 + 凭据输入 + 连接主按钮 + 折叠教程。返回反馈行 y
-        private int BuildUnconfigured(int W, int padL, int padR, int cw, bool hasTable)
+        // 未配置 / 连接未完成：状态头部 + 凭据/手机号输入 + 连接主按钮 + 折叠教程。返回反馈行 y
+        private int BuildUnconfigured(int W, int padL, int padR, int cw, bool hasCal)
         {
             bool unconf = _state == FeishuUiState.Unconfigured;
             string lastError = Settings.FeishuLastError;
             MakeLabel(unconf ? "○ 尚未连接" : "○ 连接未完成", _fTitle, P.Text, padL, 56, cw, 24);
             // 副标题：一句话用途即可（V5）——隐私说明与展开教程首句重复，保留在教程 TutIntro 里；
-            // 连接未完成给错误原文（最多 2 行）或缺表格提示
+            // 连接未完成给错误原文（最多 2 行）或缺日历提示
             string sub = unconf
-                ? "让日程与手机 / 其他电脑自动互通。"
-                : (lastError.Length > 0 ? FeishuSync.OneLineLimit(lastError, 44 * 2 - 1) : "凭据已保存，但表格尚未建立");
+                ? "让日程与手机飞书日历自动互通（双向）。"
+                : (lastError.Length > 0 ? FeishuSync.OneLineLimit(lastError, 44 * 2 - 1) : "凭据已保存，但同步日历尚未建立");
             MakeLabel(sub, _fSub, P.Sub, padL, 84, cw, 34);
 
+            // C4：连接未完成也要有按 Kind 的引导行（与已连接失败态同一 ErrorHint 来源，
+            // 不会各说各话）——此前只露错误原文，190007 这类错误用户不知道该去后台
+            // 加机器人。引导行省略时 y 不位移
             int y = 130;
+            if (!unconf && lastError.Length > 0)
+            {
+                bool hRep, hRec, hFoc;
+                string hint = FeishuSync.ErrorHint(FeishuSync.CurrentErrorKind(), out hRep, out hRec, out hFoc);
+                if (hint.Length > 0)
+                {
+                    MakeLabel(hint, _fSub, P.Sub, padL, 118, cw, 18);
+                    y = 152;
+                }
+            }
             // 连接主按钮先创建（Tab 顺序第一位）：窗体显示时初始焦点自动落在它身上，
             // 文本框不获首焦点就不会自动全选/滚动已保存的 App ID（首行只见光标后的尾部）
             RoundButton btnConn = NewBtn(unconf ? "连接并开始同步" : "重试连接", 140, true);
@@ -7241,17 +7729,19 @@ namespace ChinaClock
             {
                 string appId = _tbAppId != null ? _tbAppId.Text.Trim() : "";
                 string secret = _tbSecret != null ? _tbSecret.Text : "";
-                string err = ConnectGuardError(appId, secret);
+                if (secret == SavedMask) secret = ""; // 掩码占位 = 沿用已保存凭据
+                string mobile = _tbMobile != null ? _tbMobile.Text.Trim() : "";
+                string err = ConnectGuardError(appId, secret, mobile);
                 if (err.Length > 0) { SetFeedback(err, 2); return; }
-                // allowCreate = !hasTable：缺表格才允许自动建表（表格还在时不重建）
-                RunAsync("正在连接（鉴权 → 建表 → 首次上传）",
-                    delegate { return FeishuSync.Connect(appId, secret, !hasTable); });
+                // allowCreate = !hasCal：缺日历才允许自动建（日历还在时不重建）
+                RunAsync("正在连接（鉴权 → 建日历 → 授权 → 首次同步）",
+                    delegate { return FeishuSync.Connect(appId, secret, mobile, !hasCal); });
             };
             _ui.Add(btnConn);
             Controls.Add(btnConn);
             _actions.Add(btnConn);
 
-            y = AddCredRow(padL, cw, y); // App ID + App Secret 两行输入
+            y = AddCredRow(padL, cw, y); // App ID + App Secret + 手机号 三行输入
 
             // 只有存在已保存凭据时"留空沿用"才成立
             if (Settings.FeishuSecretEnc.Length > 0)
@@ -7264,52 +7754,21 @@ namespace ChinaClock
             y += 32 + 12;
 
             // 折叠教程开关（Unconfigured 默认展开 / ConnectFailed 默认收起，构造器已按状态定）
-            AddBtn((_tut ? "▾ " : "▸ ") + "如何获取 App ID / Secret（约 2 分钟）", 300, false, padL, y, delegate
+            AddBtn("如何获取 App ID / Secret（约 2 分钟）", 300, false, padL, y, delegate
             {
-                _tut = !_tut;
-                BeginInvoke((MethodInvoker)delegate { if (!IsDisposed) Rebuild(); }); // 事件结束后再重排
+                // C5：教程改为独立弹窗（非模态）——此前展开教程会把主卡片撑到很高，
+                // 置顶状态下直接盖住浏览器操作区；现在主卡片高度恒定，教程窗可随手
+                // 关掉/挪开/沉到浏览器后面，对照着填凭据
+                foreach (Form f in Application.OpenForms)
+                    if (f is FeishuTutDialog) { f.Activate(); return; } // 已开着 → 带到前面
+                new FeishuTutDialog(delegate { return _tbAppId != null ? _tbAppId.Text.Trim() : ""; }).Show(this);
             });
-            y += 26 + 10;
-
-            if (_tut)
-            {
-                MakeLabel(TutIntro, _fSub, P.Sub, padL, y, cw, 18);
-                y += 22;
-                MakeLabel(TutBody, _fSub, P.Text, padL, y, cw, 142);
-                y += 146;
-                int x = padL;
-                x = AddBtn("打开开发者后台", 128, false, x, y, delegate
-                {
-                    try { Process.Start(FeishuApi.ConsoleUrl); }
-                    catch (Exception ex) { SetFeedback("打开浏览器失败：" + ex.Message, 2); }
-                });
-                x = AddBtn("复制权限 JSON", 128, false, x, y, delegate
-                {
-                    try
-                    {
-                        // 与控制台「批量导入/导出权限」对话框的原生格式一致（scopes.tenant 数组）
-                        Clipboard.SetText(
-                            "{\r\n  \"scopes\": {\r\n    \"tenant\": [\r\n      \"" +
-                            FeishuApi.ScopeBitable + "\",\r\n      \"" + FeishuApi.ScopeDrive +
-                            "\"\r\n    ]\r\n  }\r\n}");
-                        SetFeedback("已复制权限 JSON → 权限管理 →「批量导入/导出权限」→ 粘贴 →「下一步，确认新增权限」", 1);
-                    }
-                    catch (Exception ex) { SetFeedback("复制失败：" + ex.Message, 2); }
-                });
-                AddBtn("打开应用设置页", 128, false, x, y, delegate
-                {
-                    string id = _tbAppId != null ? _tbAppId.Text.Trim() : "";
-                    if (id.Length == 0) { SetFeedback("先填写 App ID，可直达该应用的设置页", 2); return; }
-                    try { Process.Start("https://open.feishu.cn/app/" + id); }
-                    catch (Exception ex) { SetFeedback("打开浏览器失败：" + ex.Message, 2); }
-                });
-                y += 28 + 12;
-            }
+            y += 32 + 4;
             return y;
         }
 
         // 已连接三态（Syncing/Paused/Error）：状态头部 + 操作行 + 选项行 +「更多」折叠区
-        private int BuildConnected(int W, int padL, int padR, int cw, bool hasCred, bool hasTable)
+        private int BuildConnected(int W, int padL, int padR, int cw, bool hasCred, bool hasCal)
         {
             string lastSync = Settings.FeishuLastSync, lastError = Settings.FeishuLastError;
             string title, sub = "";
@@ -7397,14 +7856,14 @@ namespace ChinaClock
                         });
                     });
                 if (rec)
-                    x = AddBtn("重新连接并建表", 136, true, x, y, delegate
+                    x = AddBtn("重新连接并建日历", 148, true, x, y, delegate
                     {
-                        // 建表是重操作且会全量上传，必须显式确认；确认后走 Connect 的
-                        // "新表就绪才落盘"流程（F4c），中途失败不破坏现有配置
-                        string msg = "重新连接会在飞书新建一张同步表格，并把本地日程全部上传。\n原表格不会被删除。继续吗？";
+                        // 建日历是重操作且会全量上传，必须显式确认；确认后走 Connect 的
+                        // "新日历就绪才落盘"流程（F4c），中途失败不破坏现有配置
+                        string msg = "重新连接会在飞书新建一个同步日历，并把本地日程全部上传。\n原日历不会被删除。继续吗？";
                         if (MessageBox.Show(msg, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                        RunAsync("正在重新连接并建表",
-                            delegate { return FeishuSync.Connect(Settings.FeishuAppId, "", true); });
+                        RunAsync("正在重新连接并建日历",
+                            delegate { return FeishuSync.Connect(Settings.FeishuAppId, "", null, true); });
                     });
                 if (rep)
                 {
@@ -7423,10 +7882,10 @@ namespace ChinaClock
                 if (!rep && !rec && !foc)
                     x = AddBtn("重试", 80, true, x, y, RunSyncNow); // ColumnMissing / Network：只有重试
             }
-            if (Settings.FeishuDocUrl.Length > 0)
-                AddBtn("打开同步表格", 112, false, x, y, delegate
+            if (Settings.FeishuCalId.Length > 0)
+                AddBtn("打开飞书日历", 112, false, x, y, delegate
                 {
-                    try { Process.Start(Settings.FeishuDocUrl); }
+                    try { Process.Start("https://www.feishu.cn/calendar"); }
                     catch (Exception ex) { SetFeedback("打开失败：" + ex.Message, 2); }
                 });
             y += 32 + 10;
@@ -7439,7 +7898,7 @@ namespace ChinaClock
             cb.BackColor = P.Back;
             cb.AutoSize = true;
             cb.Checked = Settings.FeishuEnabled;
-            cb.Enabled = hasCred && hasTable; // 未就绪时禁用（连接三态下恒为 true，防御性保留）
+            cb.Enabled = hasCred && hasCal; // 未就绪时禁用（连接三态下恒为 true，防御性保留）
             cb.Location = new Point(Scale(padL), Scale(y + 2));
             cb.CheckedChanged += delegate
             {
@@ -7462,7 +7921,7 @@ namespace ChinaClock
             cbo.Location = new Point(Scale(padL + 196), Scale(y));
             foreach (int m in PollOptions) cbo.Items.Add(m + " 分钟");
             int idx = Array.IndexOf(PollOptions, Settings.FeishuPollMinutes);
-            cbo.SelectedIndex = idx >= 0 ? idx : 1; // _building=true，事件被抑制
+            cbo.SelectedIndex = idx >= 0 ? idx : Array.IndexOf(PollOptions, 10); // 异常值回落默认 10 分钟（_building=true，事件被抑制）
             cbo.SelectedIndexChanged += delegate
             {
                 if (_building) return;
@@ -7491,27 +7950,35 @@ namespace ChinaClock
                 MakeLabel("App ID 改过则 Secret 必填；留空沿用已保存的凭据", _fSub, P.Sub, padL + 84, y + 1, cw - 84, 16);
                 y += 20;
                 y += 4;
-                bool canReuseTable = hasTable; // 表格还在 → 重连不建表；表格没了 → 允许自动建
+                bool canReuseCal = hasCal; // 日历还在 → 重连不建；日历没了 → 允许自动建
                 AddBtn("保存并重新连接", 132, true, padL, y, delegate
                 {
                     string appId = _tbAppId != null ? _tbAppId.Text.Trim() : "";
                     string secret = _tbSecret != null ? _tbSecret.Text : "";
-                    string err = ConnectGuardError(appId, secret);
+                    if (secret == SavedMask) secret = ""; // 掩码占位 = 沿用已保存凭据
+                    string mobile = _tbMobile != null ? _tbMobile.Text.Trim() : "";
+                    string err = ConnectGuardError(appId, secret, mobile);
                     if (err.Length > 0) { SetFeedback(err, 2); return; }
                     RunAsync("正在重新连接",
-                        delegate { return FeishuSync.Connect(appId, secret, !canReuseTable); });
+                        delegate { return FeishuSync.Connect(appId, secret, mobile, !canReuseCal); });
                 });
                 RoundButton btnOff = NewBtn("断开连接", 96, false);
                 btnOff.TextC = P.Red; // 中性按钮样式 + 红色文字：危险动作但不抢主按钮的强调色
                 btnOff.Location = new Point(Scale(padL + 140), Scale(y));
+                AddBtn("接入教程", 96, false, padL + 244, y, delegate
+                {
+                    foreach (Form f in Application.OpenForms)
+                        if (f is FeishuTutDialog) { f.Activate(); return; }
+                    new FeishuTutDialog(delegate { return _tbAppId != null ? _tbAppId.Text.Trim() : ""; }).Show(this);
+                });
                 btnOff.Click += delegate
                 {
-                    // 保留原确认文案：断开清的是本机凭据/快照，云端表格与本地日程都不动
-                    if (MessageBox.Show("断开飞书同步并清除已保存的凭据？\n本地日程文件不受影响；云端表格保留（重新填入凭据可复用）。",
+                    // 断开清的是本机凭据/映射状态，云端日历与本地日程都不动
+                    if (MessageBox.Show("断开飞书同步并清除已保存的凭据？\n本地日程文件不受影响；云端日历保留（重新填入凭据可复用）。",
                         Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     FeishuSync.Disconnect();
                     _more = false;
-                    SetFeedback("已断开。云端表格仍保留，随时可重新连接。", 0);
+                    SetFeedback("已断开。云端日历仍保留，随时可重新连接。", 0);
                     Rebuild(); // 用户主动操作，允许立即重排
                 };
                 _ui.Add(btnOff);
@@ -7522,8 +7989,9 @@ namespace ChinaClock
             return y;
         }
 
-        // 凭据输入两行（App ID / App Secret）。标签列宽 80 逻辑 px，"App Secret" 已是上限——
-        // 「更多」区里"留空沿用"的说明放在下方提示行，不再塞进标签（塞进去会被截成"App"）
+        // 凭据+手机号输入三行（App ID / App Secret / 飞书手机号）。标签列宽 80 逻辑 px，
+        // "App Secret" 已是上限——「更多」区里"留空沿用"的说明放在下方提示行，
+        // 不再塞进标签（塞进去会被截成"App"）
         private int AddCredRow(int padL, int cw, int y)
         {
             MakeLabel("App ID", _fText, P.Text, padL, y + 4, 80, 18);
@@ -7535,9 +8003,20 @@ namespace ChinaClock
             MakeLabel("App Secret", _fText, P.Text, padL, y + 4, 80, 18);
             TextBox tbSec = new TextBox();
             tbSec.PasswordChar = '●';
+            if (Settings.FeishuSecretEnc.Length > 0) tbSec.Text = SavedMask; // 已保存凭据 → 掩码占位（不回显明文）
             _tbSecret = tbSec;
             NewTextRow(tbSec, cw - 84, 26, padL + 84, y);
-            return y + 32;
+            y += 32;
+            MakeLabel("飞书手机号", _fText, P.Text, padL, y + 4, 80, 18);
+            TextBox tbMob = new TextBox();
+            _tbMobile = tbMob;
+            NewTextRow(tbMob, cw - 84, 26, padL + 84, y);
+            y += 32;
+            MakeLabel(Settings.FeishuOpenId.Length > 0
+                ? "已授权过可留空；换飞书账号才需重填"
+                : "用于把共享日历授权给你（数据只进你自己的飞书）",
+                _fSub, P.Sub, padL + 84, y + 1, cw - 84, 16);
+            return y + 20;
         }
 
         // ---------- 控件工厂（坐标一律逻辑值，内部 Scale） ----------
@@ -7612,7 +8091,7 @@ namespace ChinaClock
 
         private void RunRepair(object s, EventArgs e)
         {
-            RunAsync("正在修复（补齐缺失字段，不建新表）…", delegate { return FeishuSync.Repair(); });
+            RunAsync("正在修复（重新授权日历 + 立即同步，不建新日历）…", delegate { return FeishuSync.Repair(); });
         }
 
         // 网络操作统一入口：禁用操作按钮 → 线程池执行 → BeginInvoke 回 UI 写反馈。
@@ -7654,14 +8133,127 @@ namespace ChinaClock
 
         // U3：客户端侧的连接前校验。与 Connect 的服务端判定互补：
         //   App ID 为空 / Secret 空且没有任何已保存凭据 → 直接提示；
-        //   App ID 与已保存的不同则 Secret 必填（否则会用旧 Secret 配新 App ID，必然鉴权失败）
-        private string ConnectGuardError(string appId, string secret)
+        //   App ID 与已保存的不同则 Secret 必填（否则会用旧 Secret 配新 App ID，必然鉴权失败）；
+        //   从未授权过（FeishuOpenId 空）且手机号空 → 授权无从进行，直接提示
+        private string ConnectGuardError(string appId, string secret, string mobile)
         {
+            if (secret == SavedMask) secret = ""; // 掩码占位 = 沿用已保存凭据
             if (appId.Length == 0) return "请填写 App ID（开发者后台 → 凭证与基础信息）";
             if (secret.Length == 0 && Settings.FeishuSecretEnc.Length == 0) return "请填写 App Secret";
             if (secret.Length == 0 && Settings.FeishuAppId.Length > 0 && Settings.FeishuAppId != appId)
                 return "App ID 与已保存的不一致，请重新填写 App Secret";
+            if (mobile.Length == 0 && Settings.FeishuOpenId.Length == 0)
+                return "请填写飞书手机号（首次连接用于把共享日历授权给你）";
             return "";
+        }
+    }
+
+    // ============================ 飞书接入教程弹窗（C5） ============================
+
+    // 接入教程的独立非模态弹窗：此前教程展开区直接长在主卡片里，未连接时整卡被撑到
+    // 很高，置顶状态下一屏放不下还会盖住浏览器操作区。拆出来后主卡片高度恒定，
+    // 教程窗可挪开/关掉/沉到浏览器后面（同样不置顶），对照着填凭据互不打断。
+    // appIdGetter：实时取主卡片 App ID 输入框（"打开应用设置页"按钮需要；非模态
+    // 期间用户可能继续输入，取实时值而不是打开时的快照）
+    internal sealed class FeishuTutDialog : ThemedDialog
+    {
+        // 接入教程正文（v1.5 日历版）：机器人能力是日历 API 应用身份的硬要求，
+        // 必须放在显眼一步；权限与免发版口径沿用旧教程实测结论。
+        // 排版约定：序号后统一一个空格；续行统一 4 个半角空格缩进（≈序号+空格的
+        // 起点位置）；Intro 手动断句避免自动折行断在标点前
+        private static readonly string TutIntro =
+            "日程双向同步到你自己的飞书日历（共享日历），不经过任何第三方服务器。\r\n" +
+            "Secret 加密保存在本机，数据只进你自己的租户。";
+        private static readonly string TutBody =
+            "① 开发者后台 →「创建企业自建应用」（名称随意）\r\n" +
+            "    「凭证与基础信息」页可查 App ID / App Secret\r\n" +
+            "② 左侧「添加应用能力」→ 添加「机器人」（日历接口必需）\r\n" +
+            "③ 左侧「权限管理」→「批量导入/导出权限」\r\n" +
+            "    粘贴复制的 JSON → 确认新增权限 → 申请开通（个人租户秒过）\r\n" +
+            "④ 无需发布版本。回主弹窗填 App ID / Secret / 手机号 → 连接";
+
+        private readonly Func<string> _appIdGetter;
+        private Label _fb; // 底部反馈（复制成功/浏览器打开失败）
+
+        public FeishuTutDialog(Func<string> appIdGetter)
+            : base("飞书接入教程", 470, 316)
+        {
+            _appIdGetter = appIdGetter;
+            TopMost = false; // 与主弹窗一致：可沉到浏览器后面，对照教程填凭据
+            Build();
+        }
+
+        private void Build()
+        {
+            const int padL = 22, padR = 22, W = 470;
+            int cw = W - padL - padR;
+            // C7 布局：Intro 两行（Sub 色弱化）→ 段间留白 → 正文 6 行（用正文色
+            // _fText 9F 提升可读性，行高 ≈18px）→ 按钮行 → 反馈行
+            int y = 56;
+            MakeLabel(TutIntro, _fSub, P.Sub, padL, y, cw, 40);
+            y += 52;
+            MakeLabel(TutBody, _fText, P.Text, padL, y, cw, 112);
+            y += 122;
+            int x = padL;
+            x = AddBtn("打开开发者后台", 128, false, x, y, delegate
+            {
+                try { Process.Start(FeishuApi.ConsoleUrl); }
+                catch (Exception ex) { SetFeedback("打开浏览器失败：" + ex.Message, 2); }
+            });
+            x = AddBtn("复制权限 JSON", 128, false, x, y, delegate
+            {
+                try
+                {
+                    // 与控制台「批量导入/导出权限」对话框的原生格式一致（scopes.tenant 数组）
+                    Clipboard.SetText(
+                        "{\r\n  \"scopes\": {\r\n    \"tenant\": [\r\n      \"" +
+                        FeishuApi.ScopeCalendar + "\",\r\n      \"" + FeishuApi.ScopeContactId +
+                        "\"\r\n    ]\r\n  }\r\n}");
+                    SetFeedback("已复制权限 JSON → 权限管理 →「批量导入/导出权限」→ 粘贴 →「下一步，确认新增权限」", 1);
+                }
+                catch (Exception ex) { SetFeedback("复制失败：" + ex.Message, 2); }
+            });
+            AddBtn("打开应用设置页", 128, false, x, y, delegate
+            {
+                string id = _appIdGetter != null ? _appIdGetter() : "";
+                if (id.Length == 0) { SetFeedback("先在主弹窗填写 App ID，可直达该应用的设置页", 2); return; }
+                try { Process.Start("https://open.feishu.cn/app/" + id); }
+                catch (Exception ex) { SetFeedback("打开浏览器失败：" + ex.Message, 2); }
+            });
+            y += 32 + 10;
+            _fb = MakeLabel("", _fSub, P.Sub, padL, y, cw, 30);
+            y += 30;
+            ResizeTo(W, y + 12);
+        }
+
+        private int AddBtn(string text, int w, bool primary, int x, int y, EventHandler onClick)
+        {
+            RoundButton b = NewBtn(text, w, primary);
+            b.Location = new Point(Scale(x), Scale(y));
+            b.Click += onClick;
+            Controls.Add(b);
+            return x + w + 8;
+        }
+
+        private Label MakeLabel(string text, Font f, Color c, int x, int y, int w, int h)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = f;
+            l.ForeColor = c;
+            l.BackColor = P.Back;
+            l.AutoSize = false;
+            l.Size = new Size(Scale(w), Scale(h));
+            l.Location = new Point(Scale(x), Scale(y));
+            Controls.Add(l);
+            return l;
+        }
+
+        private void SetFeedback(string text, int kind)
+        {
+            if (_fb == null || _fb.IsDisposed) return;
+            _fb.Text = text ?? "";
+            _fb.ForeColor = kind == 1 ? P.Good : (kind == 2 ? P.Red : P.Sub);
         }
     }
 
@@ -7692,9 +8284,17 @@ namespace ChinaClock
             Text = title;
             Icon = AppIcon.Shared;          // Alt-Tab 处显示品牌图标（三个结构化弹窗共用）
             FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.CenterParent;
-            ShowInTaskbar = false;
-            TopMost = true; // 模态只锁设置窗：置顶避免被其他窗口覆盖后找不到
+            // C5：位置不用 CenterParent——它对非模态 Show(owner) 不生效，且下面
+            // CreateGraphics 会提前创建句柄使其失效；OnLoad 里手动居中到 owner
+            StartPosition = FormStartPosition.Manual;
+            // C6：弹窗组整体可被其他应用覆盖（用户决策）——设置窗与全部结构化弹窗
+            // 统一去置顶（同一非置顶层级内，Windows 对模态/owned 窗口自动维持
+            // "dialog 在 owner 之前"的组内前后关系，模态语义不变），切到浏览器时
+            // 整组沉到后面不再遮挡；ShowInTaskbar=true 供任务栏/Alt-Tab 找回
+            //（无边框窗去置顶后若无任务栏按钮也不进 Alt-Tab，会彻底找不到）。
+            // 从时钟瞬出的速览浮层（日历面板/单日编辑器/提醒横幅）不在此列，各自保持置顶
+            ShowInTaskbar = true;
+            TopMost = false;
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.None;
             _s = 1f;
@@ -7706,6 +8306,27 @@ namespace ChinaClock
             _fBtn = RegFont(new Font("Microsoft YaHei UI", 9F));
             _fClose = RegFont(new Font("Segoe UI", 12F));
             ResizeTo(w, h); // U3：构造期与运行时改尺寸共用同一套计算，避免两份逻辑漂移
+        }
+
+        // C5：显示前手动居中到 owner（模态 ShowDialog 与非模态 Show(owner) 通用）。
+        // OnLoad 时 owner 已绑定、Rebuild 后的最终尺寸已定、且尚未首次绘制——移动
+        // 不产生闪烁。无 owner（--feishu-demo 等自定位入口）保持调用方给的位置
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (Owner != null)
+            {
+                Rectangle ow = Owner.Bounds;
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                int x = ow.Left + (ow.Width - Width) / 2;
+                int y = ow.Top + (ow.Height - Height) / 2;
+                // 夹回工作区：owner 贴边或弹窗大于 owner 时不至于跑出屏幕
+                if (x < wa.Left) x = wa.Left;
+                if (y < wa.Top) y = wa.Top;
+                if (x + Width > wa.Right) x = wa.Right - Width;
+                if (y + Height > wa.Bottom) y = wa.Bottom - Height;
+                Location = new Point(x, y);
+            }
         }
 
         // U3：运行时改尺寸（飞书同步弹窗随状态增减高度）——同步重算圆角 Region 与
@@ -8958,8 +9579,9 @@ namespace ChinaClock
             Icon = AppIcon.Shared;          // 任务栏/Alt-Tab 处显示品牌图标
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = false;
-            TopMost = true; // 无任务栏按钮的无边框窗：置顶避免被其他窗口盖住后找不到
+            // C6：与弹窗组一致——去置顶 + 任务栏按钮，整组可被其他应用覆盖
+            ShowInTaskbar = true;
+            TopMost = false;
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.None; // 坐标用 Scale() 手动缩放
 
@@ -9576,7 +10198,7 @@ namespace ChinaClock
         {
             return FeishuSync.StatusSummary(
                 FeishuSync.DeriveState(Settings.FeishuAppId.Length > 0 && Settings.FeishuSecretEnc.Length > 0,
-                    Settings.FeishuTableApp.Length > 0 && Settings.FeishuTableId.Length > 0,
+                    Settings.FeishuCalId.Length > 0,
                     Settings.FeishuEnabled, Settings.FeishuLastError),
                 Settings.FeishuLastSync, Settings.FeishuPollMinutes, Settings.FeishuLastError, DateTime.Now);
         }
@@ -10046,6 +10668,8 @@ namespace ChinaClock
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, int after, int x, int y, int cx, int cy, int flags);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);  // C6：Win32 真实禁用位（Control.Enabled 是内部缓存位，感知不到外部 EnableWindow(false)）
+        [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr h, bool enable); // C6：配合上面做被误禁后的自愈
         [DllImport("user32.dll")] private static extern uint RegisterWindowMessage(string name);
         [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
         [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr h, int id);
@@ -10186,8 +10810,20 @@ namespace ChinaClock
         // 以及 Z2 的 WM_TIMECHANGE/WM_SETTINGCHANGE（跟随系统时区变化）
         protected override void WndProc(ref Message m)
         {
+            // C6 自愈：时钟窗是 NOACTIVATE 速览入口，设计上永不参与模态链、永不
+            // 该被禁用——实测飞书弹窗链（设置窗 Show() 无 owner → 弹窗 ShowDialog
+            // 禁 owner）打开后本窗被外部 EnableWindow(false)（WinForms 模态禁用的
+            // 范围问题，代码内无任何显式禁用），禁用窗收不到全部鼠标消息 → 点时钟
+            // "没反应"。v1 用 Control.Enabled 判断失效：那是 WinForms 内部缓存位，
+            // 感知不到 Win32 层的外部禁用——必须查真实禁用位 IsWindowEnabled。
+            // 非输入消息（WM_TIMER/WM_PAINT，时钟每秒重绘）仍会送达禁用窗，
+            // 借它们检测恢复，延迟最多约 1 秒
+            if (!IsWindowEnabled(Handle) && !IsDisposed && !Disposing)
+            {
+                EnableWindow(Handle, true);
+            }
             if (_msgTaskbarCreated != 0 && m.Msg == (int)_msgTaskbarCreated) RecreateTrayIcon();
-            else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) TogglePanel();
+            else if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) SmartPanelToggle(); // C6：弹窗组开着优先拉回
             else if (m.Msg == WM_TIMECHANGE || m.Msg == WM_SETTINGCHANGE) PollSystemZoneFromUi(); // Z2
             base.WndProc(ref m);
         }
@@ -10211,6 +10847,11 @@ namespace ChinaClock
             _icon.Icon = AppIcon.Shared;
             _icon.Text = Brand.FullName + " · 日历";
             _icon.Visible = true;
+            // C6：托盘图标左键单击 = 时钟左键同语义（经 DispatchClick：弹窗组开着
+            // 先拉回、否则按用户映射动作）。Win11 explorer 会对任务栏时钟区域的
+            // 左键做系统级抢占（打开通知中心），覆盖窗经常收不到——托盘图标由
+            // explorer 转发 Click 事件、不经任务栏时钟区域路由，100% 可达
+            _icon.Click += delegate { DispatchClick(Settings.ClickActionLeft); };
             _icon.ContextMenuStrip = ContextMenuStrip;
             _icon.BalloonTipClicked += delegate
             {
@@ -10505,8 +11146,31 @@ namespace ChinaClock
             }
             else
             {
-                _settings.Activate();
+                RaiseSettings();
             }
+        }
+
+        // C6：把弹窗组拉回最前。设置窗与弹窗已整体去置顶（可被浏览器等覆盖），
+        // 再点时钟必须能可靠带回——Activate 对"本进程非前台"可能只闪任务栏，
+        // 先临时置顶再撤回是最稳的 z 顶手段，拉回后仍保持可被覆盖的语义。
+        // 设置窗上有模态/owned 弹窗时（设置窗此时被禁用），沿 owned 链找到最末端
+        // 弹窗拉回：只拉设置窗的话弹窗会重新盖住它，看起来还是没响应
+        private void RaiseSettings()
+        {
+            if (_settings == null || _settings.IsDisposed) return;
+            Form f = _settings;
+            while (f.OwnedForms.Length > 0) f = f.OwnedForms[f.OwnedForms.Length - 1];
+            f.TopMost = true;  // 拉 TOPMOST 层级：必然到达所有普通窗口之上（不受前台锁定限制）
+            f.Activate();      // 拿前台（点击时钟已给本进程前台权限；拿不到也已在 z 顶）
+            f.TopMost = false; // 回普通层级顶部：仍保持可被其他应用覆盖
+        }
+
+        // C6：面板开关 + 弹窗组拉回二合一（热键 Ctrl+Alt+C 用）——弹窗组开着先拉回，
+        // 否则按原语义开/关日历面板
+        private void SmartPanelToggle()
+        {
+            if (_settings != null && !_settings.IsDisposed) { RaiseSettings(); return; }
+            TogglePanel();
         }
 
         // ---- 定位：找到系统时钟并覆盖 ----
@@ -11181,6 +11845,14 @@ namespace ChinaClock
 
         private void DispatchClick(int action)
         {
+            // C6：弹窗组（设置窗及其链上的模态/owned 弹窗）开着时，无论点击映射到
+            // 哪个动作，先把组拉回最前——弹窗已整体去置顶，被浏览器/编辑器盖住时
+            // 用户点时钟的意图就是"把弹窗还给我"；面板 toggle 等动作等下次点击
+            if (_settings != null && !_settings.IsDisposed)
+            {
+                RaiseSettings();
+                return;
+            }
             switch (action)
             {
                 case 1: ShowSettings(); break;
